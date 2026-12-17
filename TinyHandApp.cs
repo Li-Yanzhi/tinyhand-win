@@ -16,9 +16,7 @@ internal sealed class TinyHandApp : ApplicationContext
     private readonly HotkeyWindow hotkeys = new();
     private readonly Timer timer = new() { Interval = 15 };
     private readonly Toolbar toolbar = new();
-    private readonly NotifyIcon tray = new() { Icon = SystemIcons.Information, Text = "TinyHand (off)" };
-    private readonly ContextMenuStrip menu = new();
-    private readonly ToolStripMenuItem toggleItem = new("Turn on"), soundItem = new("Tap sound");
+    private readonly TrayMenu tray;
     private Preferences settings = new();
     private Overlay? overlay;
     private Screen? screen;
@@ -37,17 +35,9 @@ internal sealed class TinyHandApp : ApplicationContext
 
     internal TinyHandApp()
     {
-        tray.ContextMenuStrip = menu;
-        tray.Visible = true;
-        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Toggle(); };
-        menu.Opening += (_, _) =>
-        {
-            menuOpen = true;
-            UpdateInput();
-            BuildMenu();
-        };
-        menu.Closed += (_, _) => { menuOpen = false; UpdateInput(); };
-        BuildMenu();
+        tray = new(() => (settings.Catalog(), style), open => { menuOpen = open; UpdateInput(); },
+            Toggle, Clear, choice => { if (Pick(choice)) Activate(); },
+            () => SetSound(!SoundOn), ShowSettings, ExitThread);
         hotkeys.Toggle += Toggle;
         hotkeys.Clear += Clear;
         hotkeys.SessionEnded += () => Deactivate(sessionEnded: true);
@@ -60,6 +50,7 @@ internal sealed class TinyHandApp : ApplicationContext
         }
         style = settings.Catalog().FirstOrDefault(candidate => candidate.Id == settings.Style) ?? Styles.BuiltIn[0];
         RegisterShortcuts(settings, warn: true);
+        UpdateMenu();
         RefreshToolbar();
         SyncState();
     }
@@ -72,37 +63,10 @@ internal sealed class TinyHandApp : ApplicationContext
         if (exiting)
             return;
         Trace.TraceWarning(message);
-        tray.ShowBalloonTip(4000, "TinyHand", message, ToolTipIcon.Warning);
+        tray.Warn(message);
     }
 
-    private void BuildMenu()
-    {
-        if (toggleItem.Owner is null)
-            toggleItem.Click += (_, _) => Toggle();
-        if (soundItem.Owner is null)
-            soundItem.Click += (_, _) => SetSound(!SoundOn);
-        foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToArray())
-            if (old != toggleItem && old != soundItem)
-                old.Dispose();
-        menu.Items.Clear();
-        var pointers = new ToolStripMenuItem("Pointer");
-        foreach (var choice in settings.Catalog())
-            pointers.DropDownItems.Add(new ToolStripMenuItem(choice.Name, null, (_, _) =>
-            {
-                if (Pick(choice)) Activate();
-            }) { Checked = choice == style });
-        menu.Items.AddRange([toggleItem, new ToolStripMenuItem("Clear drawing", null, (_, _) => Clear()),
-            pointers, soundItem, new ToolStripSeparator(), new ToolStripMenuItem("Settings...", null, (_, _) => ShowSettings()),
-            new ToolStripMenuItem("Quit TinyHand", null, (_, _) => ExitThread())]);
-        UpdateMenu();
-    }
-
-    private void UpdateMenu()
-    {
-        toggleItem.Text = Active ? "Turn off" : "Turn on";
-        soundItem.Checked = SoundOn;
-        tray.Text = Active ? "TinyHand (on)" : "TinyHand (off)";
-    }
+    private void UpdateMenu() => tray.Update(Active, SoundOn);
 
     private void Toggle()
     {
@@ -456,7 +420,6 @@ internal sealed class TinyHandApp : ApplicationContext
             try { File.Delete(files.StatePath); }
             catch (Exception ex) when (FileError(ex)) { Trace.TraceError("Could not remove automation state: {0}", ex.Message); }
             tray.Dispose();
-            menu.Dispose();
         }
         base.Dispose(disposing);
     }
