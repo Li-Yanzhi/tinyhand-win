@@ -44,6 +44,21 @@ jobs:
             }
             dotnet run --project .\tests\TinyHand.Win.Tests.csproj -c Release --no-build -- --package $target
             if ($LASTEXITCODE -ne 0) { throw "Installed package validation failed ($language)." }
+            $app = Start-Process (Join-Path $target 'TinyHand.Win.exe') -ArgumentList '--background' -PassThru
+            try {
+              $state = Join-Path $env:LOCALAPPDATA 'TinyHand.Win\state.json'
+              $started = $false
+              for ($attempt = 0; $attempt -lt 30 -and !$app.HasExited; $attempt++) {
+                if ((Test-Path -LiteralPath $state) -and ((Get-Content -LiteralPath $state -Raw | ConvertFrom-Json).pid -eq $app.Id)) {
+                  $started = $true
+                  break
+                }
+                Start-Sleep -Milliseconds 500
+              }
+              if (!$started) { throw "Installed TinyHand did not start ($language)." }
+            } finally {
+              if (!$app.HasExited) { Stop-Process -Id $app.Id -ErrorAction Stop; $app.WaitForExit() }
+            }
             $process = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
             if ($process.ExitCode -ne 0 -or (Test-Path (Join-Path $target 'TinyHand.Win.exe'))) {
               throw "TinyHand uninstall failed ($language): $($process.ExitCode)"

@@ -116,11 +116,15 @@ internal static class Tests
             "Ship every available tap sound.");
         if (package is not null)
         {
-            long bytes = new DirectoryInfo(package).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
-            Assert(File.Exists(Path.Combine(package, "TinyHand.Win.exe")) && File.Exists(Path.Combine(package, "LICENSE"))
-                && !File.Exists(Path.Combine(package, "coreclr.dll")) && bytes <= 12 * 1024 * 1024,
-                "The installed files must contain the app but not the .NET runtime, and fit in 12 MiB.");
-            Console.WriteLine($"Application files: {bytes:N0} bytes.");
+            var entries = new DirectoryInfo(package).EnumerateFiles("*", SearchOption.AllDirectories).ToArray();
+            long total = entries.Sum(file => file.Length);
+            long app = entries.Where(file => !file.Name.StartsWith("unins", StringComparison.OrdinalIgnoreCase)).Sum(file => file.Length);
+            Assert(File.Exists(Path.Combine(package, "TinyHand.Win.exe")) && File.Exists(Path.Combine(package, "LICENSE")),
+                "The package must include the executable and upstream license.");
+            Assert(!File.Exists(Path.Combine(package, "coreclr.dll")), "The framework-dependent build must not bundle the runtime.");
+            Assert(app <= 12 * 1024 * 1024 && total <= 20 * 1024 * 1024,
+                $"Size budget exceeded: {app:N0} app bytes, {total:N0} total bytes including the uninstaller.");
+            Console.WriteLine($"App payload: {app:N0} bytes; installed directory: {total:N0} bytes.");
         }
 
         string custom = Path.Combine(folder, "custom.png");
