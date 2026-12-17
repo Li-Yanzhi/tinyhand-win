@@ -15,7 +15,7 @@ internal static class Program
         string? text = args is [var first] && !background ? first : null;
         if (args.Length > 1 || text is not null && !Command.TryParse(text, out _))
         {
-            MessageBox.Show("Use a tinyhand:// command, settings, or --background.", "TinyHand");
+            MessageBox.Show(UiText.Get("Use a tinyhand:// command, settings, or --background."), "TinyHand");
             return 2;
         }
         using var identity = WindowsIdentity.GetCurrent();
@@ -29,7 +29,7 @@ internal static class Program
             try { CommandPipe.Send(name, text ?? "settings"); }
             catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
             {
-                MessageBox.Show("Could not reach TinyHand: " + ex.Message, "TinyHand");
+                MessageBox.Show(UiText.Format("Could not reach TinyHand: {0}", ex.Message), "TinyHand");
                 return 1;
             }
             return 0;

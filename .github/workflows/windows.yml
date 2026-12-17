@@ -13,10 +13,44 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
-      - run: dotnet run --project tests/TinyHand.Win.Tests.csproj -c Release
-      - run: dotnet publish TinyHand.Win.csproj -c Release -r win-x64 --self-contained -o artifacts/win-x64
-      - uses: actions/upload-artifact@v4
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'inno-setup-7.1.1.exe'
+          $target = Join-Path $env:RUNNER_TEMP 'Inno Setup'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $download
+          if ((Get-FileHash $download).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+            throw 'Unexpected Inno Setup download checksum.'
+          }
+          $args = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR="{0}"' -f $target
+          $process = Start-Process -FilePath $download -ArgumentList $args -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed: $($process.ExitCode)" }
+          "INNO_COMPILER=$(Join-Path $target 'ISCC.exe')" >> $env:GITHUB_ENV
+      - name: Build and verify slim installer
+        shell: pwsh
+        run: .\installer\Build-Installer.ps1 -Compiler $env:INNO_COMPILER
+      - name: Smoke-test English and Simplified Chinese setup and uninstall
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path .\artifacts\installer\TinyHand.Win-Setup-x64.exe).Path
+          foreach ($language in @('en', 'zh')) {
+            $target = Join-Path $env:RUNNER_TEMP "TinyHand-$language"
+            $log = Join-Path $env:RUNNER_TEMP "TinyHand-$language.log"
+            $args = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LANG={0} /DIR="{1}" /LOG="{2}"' -f $language, $target, $log
+            $process = Start-Process -FilePath $setup -ArgumentList $args -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $log -Tail 70
+              throw "TinyHand installer failed ($language): $($process.ExitCode)"
+            }
+            dotnet run --project .\tests\TinyHand.Win.Tests.csproj -c Release --no-build -- --package $target
+            if ($LASTEXITCODE -ne 0) { throw "Installed package validation failed ($language)." }
+            $process = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+            if ($process.ExitCode -ne 0 -or (Test-Path (Join-Path $target 'TinyHand.Win.exe'))) {
+              throw "TinyHand uninstall failed ($language): $($process.ExitCode)"
+            }
+          }
+      - uses: actions/upload-artifact@v7
         with:
-          name: TinyHand.Win-win-x64
-          path: artifacts/win-x64
+          name: TinyHand.Win-Setup-x64
+          path: artifacts/installer/TinyHand.Win-Setup-x64.exe
           if-no-files-found: error

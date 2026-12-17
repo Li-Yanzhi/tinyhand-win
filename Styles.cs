@@ -6,7 +6,7 @@ namespace TinyHand;
 
 internal sealed record Style(string Id, string Name, string Type, uint Ink)
 {
-    public override string ToString() => Name;
+    public override string ToString() => Type == "custom" ? Name : UiText.Get(Name);
 }
 
 internal sealed record CustomHand(string Id, string Name, uint Ink);
@@ -50,11 +50,11 @@ internal sealed record HandArt(BitmapSource Hand, BitmapSource? Rod, double TipX
     {
         using var stream = File.OpenRead(path);
         if (stream.Length > 30 * 1024 * 1024)
-            throw new InvalidDataException("The PNG must be smaller than 30 MB.");
+            throw new InvalidDataException(UiText.Get("The PNG must be smaller than 30 MB."));
         var image = new PngBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
         int width = image.PixelWidth, height = image.PixelHeight;
         if (width is < 32 or > 4096 || height is < 32 or > 4096)
-            throw new InvalidDataException("The PNG must be between 32 and 4096 pixels on both sides.");
+            throw new InvalidDataException(UiText.Get("The PNG must be between 32 and 4096 pixels on both sides."));
         var source = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
         var data = new byte[width * height * 4];
         source.CopyPixels(data, width * 4, 0);
@@ -81,7 +81,7 @@ internal sealed record HandArt(BitmapSource Hand, BitmapSource? Rod, double TipX
         }
         int top = Array.FindIndex(rows, n => n > 0), bottom = Array.FindLastIndex(rows, n => n > 0);
         if (top < 0 || bottom - top < 15)
-            throw new InvalidDataException("The PNG has no usable hand silhouette.");
+            throw new InvalidDataException(UiText.Get("The PNG has no usable hand silhouette."));
         double Center(int y) => (left[y] + right[y]) / 2.0;
         double TipAt(int limit)
         {
@@ -93,16 +93,16 @@ internal sealed record HandArt(BitmapSource Hand, BitmapSource? Rod, double TipX
         if (custom)
         {
             if (rows[0] + rows[^1] > width / 10 || left.Min() == 0 || right.Max() == width)
-                throw new InvalidDataException("Leave transparent padding around the hand.");
+                throw new InvalidDataException(UiText.Get("Leave transparent padding around the hand."));
             int minX = left.Min(), handWidth = right.Max() - minX;
             if (bottom - top < handWidth || rows[top] > handWidth / 2)
-                throw new InvalidDataException("Use one upright hand with a raised finger and no stick.");
+                throw new InvalidDataException(UiText.Get("Use one upright hand with a raised finger and no stick."));
             int cuff = bottom;
             for (int y = bottom; y >= Math.Max(top, bottom - (bottom - top) / 12); y--)
                 if (rows[y] > rows[cuff])
                     cuff = y;
             if (rows[cuff] < handWidth / 8)
-                throw new InvalidDataException("Use an image with a flat wrist or cuff.");
+                throw new InvalidDataException(UiText.Get("Use an image with a flat wrist or cuff."));
             uint ink = (uint)((inkR / inkN << 16) | (inkG / inkN << 8) | inkB / inkN);
             return new(Crop(source, minX, top, handWidth, bottom - top + 1), null,
                 (TipAt(bottom) - minX) / handWidth, (Center(cuff) - minX) / handWidth, rows[cuff] * 0.6 / handWidth, ink);
@@ -112,7 +112,7 @@ internal sealed record HandArt(BitmapSource Hand, BitmapSource? Rod, double TipX
         int fist = Array.FindIndex(rows, top, n => n > 0.60 * widest);
         int wrist = Array.FindIndex(rows, fist, n => n < 0.35 * widest);
         if (wrist <= top)
-            throw new InvalidDataException("The built-in hand is missing its wrist.");
+            throw new InvalidDataException(UiText.Get("The built-in hand is missing its wrist."));
         int rodRow = Math.Min(bottom, wrist + height / 50);
         int rodWidth = rows[rodRow];
         int end = Array.FindIndex(rows, Math.Min(bottom, wrist + height / 33), n => n > 1.8 * rodWidth);
@@ -120,7 +120,7 @@ internal sealed record HandArt(BitmapSource Hand, BitmapSource? Rod, double TipX
             end = bottom + 1;
         int centerRow = Math.Min(bottom, (wrist + end) / 2);
         if (rodWidth == 0 || rows[centerRow] == 0 || end <= wrist)
-            throw new InvalidDataException("The built-in hand is missing its rod.");
+            throw new InvalidDataException(UiText.Get("The built-in hand is missing its rod."));
         return new(Crop(source, 0, top, width, wrist - top), Crop(source, 0, wrist, width, end - wrist),
             TipAt(wrist) / width, Center(centerRow) / width, (double)rodWidth / width, Styles.Purple);
     }

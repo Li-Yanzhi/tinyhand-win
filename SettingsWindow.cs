@@ -10,7 +10,7 @@ internal sealed class SettingsWindow : Form
 {
     private readonly Preferences initial;
     private readonly Action<Preferences> apply;
-    private readonly ComboBox style = Choice(), ink = Choice(), sound = Choice(), interact = Choice();
+    private readonly ComboBox style = Choice(), ink = Choice(), sound = Choice(), interact = Choice(), language = Choice();
     private readonly NumericUpDown size = new() { Minimum = 8, Maximum = 20 };
     private readonly NumericUpDown fade = new() { Minimum = 0, Maximum = 60 };
     private readonly CheckBox handSound = Check("Hands"), laserSound = Check("Laser"), shadow = Check("Stick shadow"),
@@ -18,14 +18,19 @@ internal sealed class SettingsWindow : Form
         startup = Check("Start at sign-in"), protocol = Check("Register tinyhand:// links");
     private readonly TextBox toggle = new(), clear = new();
     private readonly CheckedListBox pins = new() { CheckOnClick = true, Height = 96, Dock = DockStyle.Fill };
-    private readonly FormsButton remove = new() { Text = "Remove custom hand", AutoSize = true };
+    private readonly FormsButton remove = new() { Text = UiText.Get("Remove custom hand"), AutoSize = true };
+
+    private sealed record ChoiceItem(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
     private SoundPlayer? preview;
 
     internal SettingsWindow(Preferences settings, Action<Preferences> apply, Func<string, string, Style> import, Action<Style> delete)
     {
         this.apply = apply;
         initial = settings;
-        Text = "TinyHand Settings";
+        Text = UiText.Get("TinyHand Settings");
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
@@ -48,7 +53,7 @@ internal sealed class SettingsWindow : Form
         {
             if (style.SelectedItem is not Style { Type: "custom" } selection)
                 return;
-            if (MessageBox.Show(this, $"Remove {selection.Name} from TinyHand?", Text,
+            if (MessageBox.Show(this, UiText.Format("Remove {0} from TinyHand?", selection.Name), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             delete(selection);
@@ -58,22 +63,22 @@ internal sealed class SettingsWindow : Form
         });
         var importButton = ActionButton("Import transparent PNG...", () => Run(() =>
         {
-            using var dialog = new OpenFileDialog { Filter = "PNG images (*.png)|*.png", CheckFileExists = true };
+            using var dialog = new OpenFileDialog { Filter = UiText.Get("PNG images (*.png)") + "|*.png", CheckFileExists = true };
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
             string name = Path.GetFileNameWithoutExtension(dialog.FileName).Trim();
             if (name.Length == 0)
-                throw new InvalidDataException("Give the PNG a name before importing it.");
+                throw new InvalidDataException(UiText.Get("Give the PNG a name before importing it."));
             var candidate = import(dialog.FileName, name.Length > 50 ? name[..50] : name);
             AddStyle(candidate, pins.CheckedItems.Count < 8);
             style.SelectedItem = candidate;
         }));
         sound.Items.AddRange(Styles.Sounds);
         sound.SelectedItem = settings.Sound;
-        ink.Items.AddRange(Styles.Colors.Keys.ToArray());
-        ink.SelectedItem = settings.Ink;
-        interact.Items.AddRange(Preferences.InteractKeys.Keys.ToArray());
-        interact.SelectedItem = settings.InteractKey;
+        Bind(ink, Styles.Colors.Keys.Select(key => new ChoiceItem(key, UiText.Get(key))), settings.Ink);
+        Bind(interact, Preferences.InteractKeys.Keys.Select(key => new ChoiceItem(key, UiText.Get(key))), settings.InteractKey);
+        Bind(language, [new("system", UiText.Get("System default")), new("en", "English"), new("zh-CN", "简体中文")],
+            settings.Language);
         (size.Value, fade.Value) = (settings.Size, settings.Fade);
         (shadow.Checked, toolbar.Checked, keepHand.Checked, doubleShift.Checked, handSound.Checked, laserSound.Checked)
             = (settings.Shadow, settings.Toolbar, settings.KeepHand, settings.DoubleShift, settings.HandSound, settings.LaserSound);
@@ -82,6 +87,7 @@ internal sealed class SettingsWindow : Form
         startup.Tag = startup.Checked;
         protocol.Tag = protocol.Checked;
 
+        Add("Language", language);
         Add("Pointer", style);
         Add("Custom hands", Row(importButton, remove));
         Add("Toolbar pins (up to 8)", pins);
@@ -97,7 +103,7 @@ internal sealed class SettingsWindow : Form
         Add("Clear shortcut", clear);
         Add("Windows integration", Row(startup, protocol));
         var save = ActionButton("Save", () => Run(Save));
-        var cancel = new FormsButton { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var cancel = new FormsButton { Text = UiText.Get("Cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
         Add("", Row(save, cancel));
         AcceptButton = save;
         CancelButton = cancel;
@@ -106,7 +112,7 @@ internal sealed class SettingsWindow : Form
         {
             int row = layout.RowCount++;
             layout.RowStyles.Add(new(SizeType.AutoSize));
-            layout.Controls.Add(new Label { Text = caption, AutoSize = true, Margin = new(0, 8, 4, 5) }, 0, row);
+            layout.Controls.Add(new Label { Text = UiText.Get(caption), AutoSize = true, Margin = new(0, 8, 4, 5) }, 0, row);
             control.Margin = new(0, 3, 5, 3);
             layout.Controls.Add(control, 1, row);
         }
@@ -130,15 +136,16 @@ internal sealed class SettingsWindow : Form
     private void Save()
     {
         if (pins.CheckedItems.Count > 8)
-            throw new InvalidDataException("Pin at most eight styles in the toolbar.");
-        if (style.SelectedItem is not Style pointer || ink.SelectedItem is not string color
-            || sound.SelectedItem is not string tap || interact.SelectedItem is not string pass)
-            throw new InvalidDataException("Choose a pointer, ink, sound and interaction key.");
+            throw new InvalidDataException(UiText.Get("Pin at most eight styles in the toolbar."));
+        if (style.SelectedItem is not Style pointer || ink.SelectedItem is not ChoiceItem color
+            || sound.SelectedItem is not string tap || interact.SelectedItem is not ChoiceItem pass
+            || language.SelectedItem is not ChoiceItem locale)
+            throw new InvalidDataException(UiText.Get("Choose a pointer, ink, sound and interaction key."));
         apply(initial with
         {
-            Style = pointer.Id, Size = (int)size.Value, Fade = (int)fade.Value, Ink = color, Sound = tap,
+            Style = pointer.Id, Language = locale.Id, Size = (int)size.Value, Fade = (int)fade.Value, Ink = color.Id, Sound = tap,
             HandSound = handSound.Checked, LaserSound = laserSound.Checked, Shadow = shadow.Checked,
-            Toolbar = toolbar.Checked, KeepHand = keepHand.Checked, DoubleShift = doubleShift.Checked, InteractKey = pass,
+            Toolbar = toolbar.Checked, KeepHand = keepHand.Checked, DoubleShift = doubleShift.Checked, InteractKey = pass.Id,
             ToggleShortcut = toggle.Text.Trim(), ClearShortcut = clear.Text.Trim(),
             Pins = pins.CheckedItems.Cast<Style>().Select(item => item.Id).ToArray(),
         });
@@ -164,11 +171,18 @@ internal sealed class SettingsWindow : Form
         }
     }
 
-    private static CheckBox Check(string text) => new() { Text = text, AutoSize = true };
+    private static CheckBox Check(string text) => new() { Text = UiText.Get(text), AutoSize = true };
     private static ComboBox Choice() => new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
+    private static void Bind(ComboBox box, IEnumerable<ChoiceItem> choices, string selected)
+    {
+        var items = choices.ToArray();
+        box.Items.AddRange(items);
+        box.SelectedItem = items.First(item => item.Id == selected);
+    }
+
     private static FormsButton ActionButton(string text, Action action)
     {
-        var button = new FormsButton { Text = text, AutoSize = true };
+        var button = new FormsButton { Text = UiText.Get(text), AutoSize = true };
         button.Click += (_, _) => action();
         return button;
     }

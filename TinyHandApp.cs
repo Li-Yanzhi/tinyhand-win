@@ -46,8 +46,9 @@ internal sealed class TinyHandApp : ApplicationContext
         try { settings = files.Load(); }
         catch (Exception ex) when (FileError(ex) || ex is JsonException)
         {
-            Warn("Could not read preferences; using defaults. " + ex.Message);
+            Warn(UiText.Format("Could not read preferences; using defaults. {0}", ex.Message));
         }
+        UiText.SetLanguage(settings.Language);
         style = settings.Catalog().FirstOrDefault(candidate => candidate.Id == settings.Style) ?? Styles.BuiltIn[0];
         RegisterShortcuts(settings, warn: true);
         UpdateMenu();
@@ -94,7 +95,7 @@ internal sealed class TinyHandApp : ApplicationContext
         catch (Exception ex) when (FileError(ex) || ex is Win32Exception)
         {
             Deactivate();
-            Warn("Could not turn on the pointer: " + ex.Message);
+            Warn(UiText.Format("Could not turn on the pointer: {0}", ex.Message));
             return;
         }
         UpdateMenu();
@@ -228,7 +229,7 @@ internal sealed class TinyHandApp : ApplicationContext
         }
         catch (Exception ex) when (FileError(ex))
         {
-            Warn("Could not switch pointers: " + ex.Message);
+            Warn(UiText.Format("Could not switch pointers: {0}", ex.Message));
             return false;
         }
     }
@@ -240,7 +241,7 @@ internal sealed class TinyHandApp : ApplicationContext
         try { player.Load(); }
         catch (Exception ex) when (FileError(ex) || ex is TimeoutException or InvalidOperationException)
         {
-            Warn("Could not load tap sound: " + ex.Message);
+            Warn(UiText.Format("Could not load tap sound: {0}", ex.Message));
             player.Dispose();
             player = null;
         }
@@ -253,7 +254,7 @@ internal sealed class TinyHandApp : ApplicationContext
         try { player.Play(); }
         catch (Exception ex) when (FileError(ex) || ex is TimeoutException or InvalidOperationException)
         {
-            Warn("Could not play tap sound: " + ex.Message);
+            Warn(UiText.Format("Could not play tap sound: {0}", ex.Message));
             player.Dispose();
             player = null;
         }
@@ -270,7 +271,7 @@ internal sealed class TinyHandApp : ApplicationContext
             RefreshToolbar();
             SyncState();
         }
-        catch (Exception ex) when (FileError(ex)) { Warn("Could not save tap sound: " + ex.Message); }
+        catch (Exception ex) when (FileError(ex)) { Warn(UiText.Format("Could not save tap sound: {0}", ex.Message)); }
     }
 
     private void RefreshToolbar() => toolbar.UpdateButtons(settings.Catalog()
@@ -288,7 +289,7 @@ internal sealed class TinyHandApp : ApplicationContext
         catch (Exception ex) when (FileError(ex))
         {
             if (!stateError)
-                Warn("Could not write automation state: " + ex.Message);
+                Warn(UiText.Format("Could not write automation state: {0}", ex.Message));
             stateError = true;
         }
     }
@@ -306,7 +307,7 @@ internal sealed class TinyHandApp : ApplicationContext
             case "settings": ShowSettings(); break;
             case "style":
                 var match = settings.Catalog().FirstOrDefault(candidate => candidate.Id == command.Argument);
-                if (match is null) Warn("Unknown TinyHand style: " + command.Argument);
+                if (match is null) Warn(UiText.Format("Unknown TinyHand style: {0}", command.Argument));
                 else if (Pick(match)) Activate();
                 break;
             case "sound":
@@ -319,12 +320,12 @@ internal sealed class TinyHandApp : ApplicationContext
     {
         if (!Hotkey.TryParse(value.ToggleShortcut, out var toggle) || !Hotkey.TryParse(value.ClearShortcut, out var clear)
             || toggle == clear)
-            throw new InvalidDataException("Use two different shortcuts with Ctrl or Alt and a letter, digit, or function key.");
+            throw new InvalidDataException(UiText.Get("Use two different shortcuts with Ctrl or Alt and a letter, digit, or function key."));
         if (hotkeys.TrySet(toggle, clear, out string error))
             return true;
         if (!warn)
             throw new InvalidOperationException(error);
-        Warn(error + " Use the tray or change the shortcuts in Settings.");
+        Warn(error + " " + UiText.Get("Use the tray or change the shortcuts in Settings."));
         return false;
     }
 
@@ -354,6 +355,7 @@ internal sealed class TinyHandApp : ApplicationContext
             throw;
         }
         settings = candidate;
+        UiText.SetLanguage(settings.Language);
         style = settings.Catalog().First(s => s.Id == settings.Style);
         RefreshToolbar();
         UpdateMenu();
@@ -393,7 +395,7 @@ internal sealed class TinyHandApp : ApplicationContext
         if (style.Id == choice.Id)
             style = Styles.BuiltIn[0];
         try { File.Delete(files.ArtPath(choice)); }
-        catch (Exception ex) when (FileError(ex)) { Warn("Removed the style, but could not delete its PNG: " + ex.Message); }
+        catch (Exception ex) when (FileError(ex)) { Warn(UiText.Format("Removed the style, but could not delete its PNG: {0}", ex.Message)); }
         RefreshToolbar();
         SyncState();
     }

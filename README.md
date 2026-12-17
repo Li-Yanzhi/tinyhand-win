@@ -4,14 +4,18 @@ An independent Windows 11 port of [TinyHand](https://github.com/nilbuild/tinyhan
 
 ## Run it
 
-Download [TinyHand.Win-win-x64.zip](https://github.com/Li-Yanzhi/tinyhand-win/releases/latest/download/TinyHand.Win-win-x64.zip), extract the whole archive, then launch `TinyHand.Win.exe`. Keep the `assets` folder next to the executable. The portable build is unsigned.
+Download [TinyHand.Win-Setup-x64.exe](https://github.com/Li-Yanzhi/tinyhand-win/releases/latest/download/TinyHand.Win-Setup-x64.exe) and run it on Windows 11 x64. Open **TinyHand** from the Start menu. Remove it under **Settings → Apps → Installed apps**. The installer is unsigned and does not bundle .NET. If the x64 .NET 10 Desktop Runtime is missing, setup downloads it from Microsoft and installs it after asking for administrator permission. An internet connection is only required for that prerequisite.
 
-To build locally, install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows:
+Both setup and the application support English and Simplified Chinese. The application follows the Windows display language by default; change it under **Settings → Language**.
+
+**简体中文：** 下载并运行上面的 x64 安装程序，从开始菜单打开 TinyHand。按 `Ctrl+Alt+H` 开关指针；右键任务栏通知区域的 TinyHand 图标，在 **设置 → 语言** 切换简体中文或 English。已有 .NET 10 桌面运行时无需重复下载；缺少时，安装程序会联网从 Microsoft 获取运行时。
+
+To build locally, install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and [Inno Setup 7.1 or later](https://jrsoftware.org/isinfo.php) on Windows. The installer build keeps all 36 hands and uses smaller PNGs generated from the source assets:
 
 ```powershell
 dotnet run --project .\TinyHand.Win.csproj
 dotnet run --project .\tests\TinyHand.Win.Tests.csproj -c Release
-dotnet publish .\TinyHand.Win.csproj -c Release -r win-x64 --self-contained -o .\artifacts\win-x64
+.\installer\Build-Installer.ps1 -Compiler 'C:\Path\To\ISCC.exe'
 ```
 
 ## Controls
@@ -31,13 +35,13 @@ The toolbar appears briefly when the pointer turns on and reappears near the bot
 
 ## Automation
 
-From PowerShell you can run `.\TinyHand.Win.exe "tinyhand://toggle"`, even when the app is already running. Enable **Register tinyhand:// links** in Settings if you also want to use `Start-Process "tinyhand://toggle"` or open those links from another app.
+From PowerShell you can run the installed `TinyHand.Win.exe` with `"tinyhand://toggle"`, even when the app is already running. Enable **Register tinyhand:// links** in Settings if you also want to use `Start-Process "tinyhand://toggle"` or open those links from another app.
 
 - `tinyhand://on`, `tinyhand://off`, `tinyhand://toggle`, and `tinyhand://clear`
 - `tinyhand://style/<id>` selects a pointer and turns it on, for example `tinyhand://style/laser`
 - `tinyhand://sound/on`, `tinyhand://sound/off`, and `tinyhand://sound/toggle`
 
-`%LOCALAPPDATA%\TinyHand.Win\state.json` exposes `pid`, `active`, `style`, `soundOn`, and `styles` (each with `id`, `name`, and `type`). The app removes the file when it exits normally; check `pid` before relying on a file that survived a crash. Preferences and imported hands are stored in the same folder. Disable sign-in startup and URL registration before deleting the portable app if you enabled either.
+`%LOCALAPPDATA%\TinyHand.Win\state.json` exposes `pid`, `active`, `style`, `soundOn`, and `styles` (each with `id`, `name`, and `type`). The app removes the file when it exits normally; check `pid` before relying on a file that survived a crash. Preferences and imported hands are stored in the same folder and kept on uninstall.
 
 ## Windows differences
 

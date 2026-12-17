@@ -112,7 +112,7 @@ internal sealed class InputCapture : IDisposable
         if (mouse == 0)
             mouse = Native.SetWindowsHookEx(14, mouseProc, module, 0);
         if (mouse == 0)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not install the mouse hook.");
+            throw new Win32Exception(Marshal.GetLastWin32Error(), UiText.Get("Could not install the mouse hook."));
         if (keyboard == 0)
             keyboard = Native.SetWindowsHookEx(13, keyboardProc, module, 0);
         if (keyboard == 0)
@@ -120,7 +120,7 @@ internal sealed class InputCapture : IDisposable
             int error = Marshal.GetLastWin32Error();
             if (router.Captured == Button.None)
                 Remove(ref mouse);
-            throw new Win32Exception(error, "Could not install the keyboard hook.");
+            throw new Win32Exception(error, UiText.Get("Could not install the keyboard hook."));
         }
         events.Clear();
         through = false;

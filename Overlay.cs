@@ -110,7 +110,7 @@ internal sealed class Overlay : IDisposable
         {
             int error = Marshal.GetLastWin32Error();
             source.Dispose();
-            throw new Win32Exception(error, "Could not display the overlay.");
+            throw new Win32Exception(error, UiText.Get("Could not display the overlay."));
         }
     }
 

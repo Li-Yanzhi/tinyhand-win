@@ -65,7 +65,8 @@ internal sealed class HotkeyWindow : NativeWindow, IDisposable
         }
         if (first)
             Native.UnregisterHotKey(Handle, 1);
-        error = $"{(first ? "Clear" : "Toggle")} shortcut could not be registered (Windows error {code}).";
+        error = UiText.Format(first ? "Clear shortcut could not be registered (Windows error {0})."
+            : "Toggle shortcut could not be registered (Windows error {0}).", code);
         if (old.toggle is Hotkey t && old.clear is Hotkey c)
         {
             bool restoredToggle = Native.RegisterHotKey(Handle, 1, t.Modifiers, (uint)t.Key);
@@ -73,7 +74,7 @@ internal sealed class HotkeyWindow : NativeWindow, IDisposable
             if (restoredToggle) toggle = t;
             if (restoredClear) clear = c;
             if (!restoredToggle || !restoredClear)
-                error += " One or more previous shortcuts could not be restored.";
+                error += " " + UiText.Get("One or more previous shortcuts could not be restored.");
         }
         return false;
     }

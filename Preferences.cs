@@ -7,6 +7,7 @@ namespace TinyHand;
 internal sealed record Preferences
 {
     public string Style { get; init; } = "lavender";
+    public string Language { get; init; } = "system";
     public int Size { get; init; } = 13;
     public bool Shadow { get; init; } = true;
     public string Ink { get; init; } = "Match pointer";
@@ -33,12 +34,13 @@ internal sealed record Preferences
     internal void Validate()
     {
         if (Style is null || Ink is null || Sound is null || InteractKey is null || Pins is null || Hands is null
+            || Language is not ("system" or "en" or "zh-CN")
             || Size is < 8 or > 20 || Fade is < 0 or > 60 || !Styles.Colors.ContainsKey(Ink)
             || !Styles.Sounds.Contains(Sound) || !InteractKeys.ContainsKey(InteractKey)
             || !Hotkey.TryParse(ToggleShortcut, out var toggle) || !Hotkey.TryParse(ClearShortcut, out var clear) || toggle == clear
             || Pins.Any(string.IsNullOrEmpty) || Hands.Any(h => h is null || !Guid.TryParseExact(h.Id, "N", out _) || string.IsNullOrWhiteSpace(h.Name))
             || Hands.Select(h => h.Id).Distinct().Count() != Hands.Length)
-            throw new InvalidDataException("Preferences contain an invalid setting.");
+            throw new InvalidDataException(UiText.Get("Preferences contain an invalid setting."));
     }
 }
 
@@ -60,7 +62,7 @@ internal sealed class LocalFiles(string folder)
         try
         {
             var settings = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(preferences), Json)
-                ?? throw new InvalidDataException("Preferences are empty.");
+                ?? throw new InvalidDataException(UiText.Get("Preferences are empty."));
             settings.Validate();
             return settings;
         }
@@ -128,7 +130,7 @@ internal static class WindowsOptions
         }
         using var existing = Registry.ClassesRoot.OpenSubKey("tinyhand");
         if (existing is not null && !OwnsProtocol())
-            throw new InvalidOperationException("Another application already owns tinyhand://.");
+            throw new InvalidOperationException(UiText.Get("Another application already owns tinyhand://."));
         using var key = Registry.CurrentUser.CreateSubKey(UrlKey);
         key.SetValue(null, "URL:TinyHand");
         key.SetValue("URL Protocol", "");

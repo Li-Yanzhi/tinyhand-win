@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Windows.Media;
@@ -14,9 +15,10 @@ internal static class Tests
         DoubleShift();
         Shortcuts();
         Commands();
+        Language();
         string folder = Path.Combine(Path.GetTempPath(), "TinyHand.Win.Tests." + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        try { FilesAndArtwork(folder); }
+        try { FilesAndArtwork(folder, args is ["--package", var path] ? path : null); }
         finally { Directory.Delete(folder, recursive: true); }
         Pipe();
         if (args is ["--desktop"])
@@ -70,24 +72,56 @@ internal static class Tests
             Assert(!Command.TryParse(invalid, out _), "Reject unrecognized command: " + invalid);
     }
 
-    private static void FilesAndArtwork(string folder)
+    private static void Language()
+    {
+        var zh = CultureInfo.GetCultureInfo("zh-CN");
+        var en = CultureInfo.GetCultureInfo("en-US");
+        Assert(UiText.UsesChinese("system", zh) && !UiText.UsesChinese("system", en)
+            && UiText.UsesChinese("zh-CN", en) && !UiText.UsesChinese("en", zh), "Explicit language must override the system default.");
+        UiText.SetLanguage("zh-CN");
+        Assert(Styles.Laser.ToString() == "激光点" && new Style("custom", "Laser dot", "custom", 0).ToString() == "Laser dot",
+            "Translate built-in names but never custom names.");
+        Assert(UiText.Format("Unknown TinyHand style: {0}", "example") == "未知的 TinyHand 样式：example",
+            "Localized errors must preserve parameter values.");
+        UiText.SetLanguage("en");
+        Assert(Styles.Laser.ToString() == "Laser dot", "Switching back to English must take effect.");
+    }
+
+    private static void FilesAndArtwork(string folder, string? package)
     {
         var files = new LocalFiles(folder);
-        var settings = files.Load() with { Style = "laser", Fade = 0, InteractKey = "Ctrl" };
+        var settings = files.Load() with { Style = "laser", Fade = 0, InteractKey = "Ctrl", Language = "zh-CN" };
         files.Save(settings);
         var saved = files.Load();
-        Assert(saved.Style == "laser" && saved.Fade == 0 && saved.InteractKey == "Ctrl", "Preferences must round-trip.");
+        Assert(saved.Style == "laser" && saved.Fade == 0 && saved.InteractKey == "Ctrl" && saved.Language == "zh-CN",
+            "Preferences, including language selection, must round-trip.");
+        string assets = Path.Combine(package ?? AppContext.BaseDirectory, "assets");
         Assert(saved.Catalog().Count(s => s.Type == "hand") == 36, "All 36 upstream hand styles must be available.");
         foreach (var style in saved.Catalog().Where(s => s.Type == "hand"))
         {
             try
             {
-                var art = HandArt.Load(files.ArtPath(style), custom: false);
+                var art = HandArt.Load(Path.Combine(assets, $"hand_{style.Id}.png"), custom: false);
                 Assert(art.Rod is not null && art.TipX is > 0 and < 1 && art.RodX is > 0 and < 1, "Invalid hand geometry: " + style.Id);
+                if (package is not null)
+                {
+                    var original = HandArt.Load(files.ArtPath(style), custom: false);
+                    Assert(Math.Abs(art.TipX - original.TipX) < 0.03 && Math.Abs(art.RodX - original.RodX) < 0.03,
+                        "Downscaling moved the tip or rod: " + style.Id);
+                }
             }
             catch (InvalidDataException ex) { throw new InvalidOperationException("Could not load built-in style " + style.Id, ex); }
         }
-        Assert(Styles.Sounds.Length == 15 && Styles.Sounds.All(name => File.Exists(Styles.SoundPath(name))), "Ship every available tap sound.");
+        Assert(Styles.Sounds.Length == 15 && Styles.Sounds.All(name => File.Exists(Path.Combine(assets, "sounds", $"tap_{name}.wav"))),
+            "Ship every available tap sound.");
+        if (package is not null)
+        {
+            long bytes = new DirectoryInfo(package).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
+            Assert(File.Exists(Path.Combine(package, "TinyHand.Win.exe")) && File.Exists(Path.Combine(package, "LICENSE"))
+                && !File.Exists(Path.Combine(package, "coreclr.dll")) && bytes <= 12 * 1024 * 1024,
+                "The installed files must contain the app but not the .NET runtime, and fit in 12 MiB.");
+            Console.WriteLine($"Application files: {bytes:N0} bytes.");
+        }
 
         string custom = Path.Combine(folder, "custom.png");
         var pixels = new byte[64 * 64 * 4];
@@ -105,10 +139,13 @@ internal static class Tests
         Assert(imported.Rod is null && imported.Hand.PixelWidth < 64 && imported.TipX < imported.RodX && imported.Ink == 0xDC0000,
             "Import must crop transparent padding, place the tip, and derive the ink color.");
 
+        UiText.SetLanguage("zh-CN");
         files.State(true, Styles.Laser, false, saved.Catalog());
+        UiText.SetLanguage("en");
         using var state = JsonDocument.Parse(File.ReadAllText(files.StatePath));
         Assert(state.RootElement.GetProperty("active").GetBoolean() && state.RootElement.GetProperty("style").GetString() == "laser"
-            && state.RootElement.GetProperty("styles").EnumerateArray().Any(s => s.GetProperty("type").GetString() == "laser"),
+            && state.RootElement.GetProperty("styles").EnumerateArray().Any(s => s.GetProperty("type").GetString() == "laser"
+                && s.GetProperty("name").GetString() == "Laser dot"),
             "State must expose the correct automation fields.");
     }
 

@@ -68,17 +68,17 @@ internal sealed class CommandPipe : IDisposable
                     if (count < buffer.Length && Command.TryParse(Encoding.ASCII.GetString(buffer, 0, count), out var command))
                         received(command);
                     else
-                        error("Ignored an invalid TinyHand command.");
+                        error(UiText.Get("Ignored an invalid TinyHand command."));
                 }
                 catch (OperationCanceledException) when (!stop.IsCancellationRequested)
                 {
-                    error("Timed out reading a TinyHand command.");
+                    error(UiText.Get("Timed out reading a TinyHand command."));
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (IOException ex)
             {
-                error("TinyHand automation: " + ex.Message);
+                error(UiText.Format("TinyHand automation: {0}", ex.Message));
                 try { await Task.Delay(500, stop).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             }

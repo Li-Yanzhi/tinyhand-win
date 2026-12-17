@@ -66,12 +66,12 @@ internal sealed class Toolbar : Form
         foreach (Control old in buttons.Controls.Cast<Control>().ToArray())
             old.Dispose();
         foreach (var item in items)
-            Add(item.Name, () => pick(item), item == current);
+            Add(item.ToString(), () => pick(item), item == current);
         if (through)
-            buttons.Controls.Add(new Label { Text = "Click-through", AutoSize = true, Margin = new(4, 9, 4, 0) });
-        Add(soundOn ? "Mute" : "Unmute", sound);
-        Add("Clear", clear);
-        Add("Exit", exit);
+            buttons.Controls.Add(new Label { Text = UiText.Get("Click-through"), AutoSize = true, Margin = new(4, 9, 4, 0) });
+        Add(UiText.Get(soundOn ? "Mute" : "Unmute"), sound);
+        Add(UiText.Get("Clear"), clear);
+        Add(UiText.Get("Exit"), exit);
         buttons.ResumeLayout(performLayout: true);
         Place(workArea);
     }
