@@ -4,7 +4,7 @@ An independent Windows 11 port of [TinyHand](https://github.com/nilbuild/tinyhan
 
 ## Run it
 
-Download and extract the `TinyHand.Win-win-x64` artifact from a successful [Windows build](../../actions/workflows/windows.yml), then launch `TinyHand.Win.exe`. Keep the `assets` folder next to the executable. CI builds are portable and unsigned; install only builds you trust.
+Download [TinyHand.Win-win-x64.zip](https://github.com/Li-Yanzhi/tinyhand-win/releases/latest/download/TinyHand.Win-win-x64.zip), extract the whole archive, then launch `TinyHand.Win.exe`. Keep the `assets` folder next to the executable. The portable build is unsigned.
 
 To build locally, install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows:
 
@@ -43,7 +43,7 @@ From PowerShell you can run `.\TinyHand.Win.exe "tinyhand://toggle"`, even when 
 
 - The normal Windows cursor stays visible. TinyHand does not replace system cursors, need administrator rights, upload input, or record keystrokes or clicks. Interception is active during presentation; captured button releases are drained when leaving presentation.
 - Like the macOS app, the overlay follows the current monitor and clears the drawing when you cross to another monitor. Secure desktops (including UAC prompts) and exclusive fullscreen are not supported. Share the **entire display** if you need viewers to see the overlay; sharing only another application's window can omit it.
-- There's no Sparkle updater or built-in prompt generation. New builds are available through GitHub Actions. Custom images are loaded from local files.
+- There's no Sparkle updater or built-in prompt generation. Download published builds from [GitHub Releases](https://github.com/Li-Yanzhi/tinyhand-win/releases). Custom images are loaded from local files.
 
 For native smoke checks on a Windows desktop, run `dotnet run --project .\tests\TinyHand.Win.Tests.csproj -c Release -- --desktop`. It creates an off-screen overlay, exercises drawing and rendering, and installs the hooks with interception disabled. For interactive checks, try tapping a button in another application with the pointer on (the button should not activate), repeat while holding `Alt` or with click-through enabled, check `Esc` restores ordinary clicks, and test monitors with different scaling and the screen-sharing app you use.
 
