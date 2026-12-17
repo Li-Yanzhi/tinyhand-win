@@ -13,12 +13,13 @@ internal sealed class SettingsWindow : Form
     private readonly ComboBox style = Choice(), ink = Choice(), sound = Choice(), interact = Choice(), language = Choice();
     private readonly NumericUpDown size = new() { Minimum = 8, Maximum = 20 };
     private readonly NumericUpDown fade = new() { Minimum = 0, Maximum = 60 };
-    private readonly CheckBox handSound = Check("Hands"), laserSound = Check("Laser"), shadow = Check("Stick shadow"),
-        toolbar = Check("Show toolbar"), keepHand = Check("Keep pointer visible"), doubleShift = Check("Double Shift toggles click-through"),
-        startup = Check("Start at sign-in"), protocol = Check("Register tinyhand:// links");
+    private readonly CheckBox handSound, laserSound, shadow, toolbar, keepHand, doubleShift, startup, protocol;
     private readonly TextBox toggle = new(), clear = new();
     private readonly CheckedListBox pins = new() { CheckOnClick = true, Height = 96, Dock = DockStyle.Fill };
-    private readonly FormsButton remove = new() { Text = UiText.Get("Remove custom hand"), AutoSize = true };
+    private readonly FormsButton remove;
+    private readonly List<(Control Control, string Label)> captions = [];
+    private string currentLanguage;
+    private bool translating;
 
     private sealed record ChoiceItem(string Id, string Label)
     {
@@ -26,11 +27,22 @@ internal sealed class SettingsWindow : Form
     }
     private SoundPlayer? preview;
 
-    internal SettingsWindow(Preferences settings, Action<Preferences> apply, Func<string, string, Style> import, Action<Style> delete)
+    internal SettingsWindow(Preferences settings, Action<Preferences> apply, Action<string> changeLanguage,
+        Func<string, string, Style> import, Action<Style> delete)
     {
         this.apply = apply;
         initial = settings;
-        Text = UiText.Get("TinyHand Settings");
+        currentLanguage = settings.Language;
+        Translate(this, "TinyHand Settings");
+        handSound = Check("Hands");
+        laserSound = Check("Laser");
+        shadow = Check("Stick shadow");
+        toolbar = Check("Show toolbar");
+        keepHand = Check("Keep pointer visible");
+        doubleShift = Check("Double Shift toggles click-through");
+        startup = Check("Start at sign-in");
+        protocol = Check("Register tinyhand:// links");
+        remove = Translate(new FormsButton { AutoSize = true }, "Remove custom hand");
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
@@ -75,10 +87,18 @@ internal sealed class SettingsWindow : Form
         }));
         sound.Items.AddRange(Styles.Sounds);
         sound.SelectedItem = settings.Sound;
-        Bind(ink, Styles.Colors.Keys.Select(key => new ChoiceItem(key, UiText.Get(key))), settings.Ink);
-        Bind(interact, Preferences.InteractKeys.Keys.Select(key => new ChoiceItem(key, UiText.Get(key))), settings.InteractKey);
-        Bind(language, [new("system", UiText.Get("System default")), new("en", "English"), new("zh-CN", "简体中文")],
-            settings.Language);
+        Bind(ink, Styles.Colors.Keys.Select(key => (key, key)), settings.Ink);
+        Bind(interact, Preferences.InteractKeys.Keys.Select(key => (key, key)), settings.InteractKey);
+        Bind(language, UiText.Languages, currentLanguage);
+        language.SelectedIndexChanged += (_, _) =>
+        {
+            if (translating || language.SelectedItem is not ChoiceItem option || option.Id == currentLanguage)
+                return;
+            if (Run(() => changeLanguage(option.Id)))
+                RefreshLanguage(option.Id);
+            else
+                Bind(language, UiText.Languages, currentLanguage);
+        };
         (size.Value, fade.Value) = (settings.Size, settings.Fade);
         (shadow.Checked, toolbar.Checked, keepHand.Checked, doubleShift.Checked, handSound.Checked, laserSound.Checked)
             = (settings.Shadow, settings.Toolbar, settings.KeepHand, settings.DoubleShift, settings.HandSound, settings.LaserSound);
@@ -103,7 +123,7 @@ internal sealed class SettingsWindow : Form
         Add("Clear shortcut", clear);
         Add("Windows integration", Row(startup, protocol));
         var save = ActionButton("Save", () => Run(Save));
-        var cancel = new FormsButton { Text = UiText.Get("Cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
+        var cancel = Translate(new FormsButton { DialogResult = DialogResult.Cancel, AutoSize = true }, "Cancel");
         Add("", Row(save, cancel));
         AcceptButton = save;
         CancelButton = cancel;
@@ -112,9 +132,40 @@ internal sealed class SettingsWindow : Form
         {
             int row = layout.RowCount++;
             layout.RowStyles.Add(new(SizeType.AutoSize));
-            layout.Controls.Add(new Label { Text = UiText.Get(caption), AutoSize = true, Margin = new(0, 8, 4, 5) }, 0, row);
+            layout.Controls.Add(Translate(new Label { AutoSize = true, Margin = new(0, 8, 4, 5) }, caption), 0, row);
             control.Margin = new(0, 3, 5, 3);
             layout.Controls.Add(control, 1, row);
+        }
+    }
+
+    internal void RefreshLanguage(string preference)
+    {
+        currentLanguage = preference;
+        translating = true;
+        SuspendLayout();
+        try
+        {
+            foreach (var (control, label) in captions)
+                control.Text = UiText.Get(label);
+            Bind(language, UiText.Languages, preference);
+            if (ink.SelectedItem is ChoiceItem color)
+                Bind(ink, Styles.Colors.Keys.Select(key => (key, key)), color.Id);
+            if (interact.SelectedItem is ChoiceItem key)
+                Bind(interact, Preferences.InteractKeys.Keys.Select(value => (value, value)), key.Id);
+
+            var selected = style.SelectedItem;
+            var styles = style.Items.Cast<Style>().ToArray();
+            var pinned = pins.CheckedItems.Cast<Style>().ToHashSet();
+            style.Items.Clear();
+            pins.Items.Clear();
+            foreach (var candidate in styles)
+                AddStyle(candidate, pinned.Contains(candidate));
+            style.SelectedItem = selected;
+        }
+        finally
+        {
+            translating = false;
+            ResumeLayout(performLayout: true);
         }
     }
 
@@ -138,12 +189,11 @@ internal sealed class SettingsWindow : Form
         if (pins.CheckedItems.Count > 8)
             throw new InvalidDataException(UiText.Get("Pin at most eight styles in the toolbar."));
         if (style.SelectedItem is not Style pointer || ink.SelectedItem is not ChoiceItem color
-            || sound.SelectedItem is not string tap || interact.SelectedItem is not ChoiceItem pass
-            || language.SelectedItem is not ChoiceItem locale)
+            || sound.SelectedItem is not string tap || interact.SelectedItem is not ChoiceItem pass)
             throw new InvalidDataException(UiText.Get("Choose a pointer, ink, sound and interaction key."));
         apply(initial with
         {
-            Style = pointer.Id, Language = locale.Id, Size = (int)size.Value, Fade = (int)fade.Value, Ink = color.Id, Sound = tap,
+            Style = pointer.Id, Size = (int)size.Value, Fade = (int)fade.Value, Ink = color.Id, Sound = tap,
             HandSound = handSound.Checked, LaserSound = laserSound.Checked, Shadow = shadow.Checked,
             Toolbar = toolbar.Checked, KeepHand = keepHand.Checked, DoubleShift = doubleShift.Checked, InteractKey = pass.Id,
             ToggleShortcut = toggle.Text.Trim(), ClearShortcut = clear.Text.Trim(),
@@ -162,27 +212,36 @@ internal sealed class SettingsWindow : Form
         DialogResult = DialogResult.OK;
     }
 
-    private void Run(Action operation)
+    private bool Run(Action operation)
     {
-        try { operation(); }
+        try { operation(); return true; }
         catch (Exception ex) when (TinyHandApp.FileError(ex) || ex is InvalidOperationException or SecurityException or TimeoutException)
         {
             MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
     }
 
-    private static CheckBox Check(string text) => new() { Text = UiText.Get(text), AutoSize = true };
-    private static ComboBox Choice() => new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
-    private static void Bind(ComboBox box, IEnumerable<ChoiceItem> choices, string selected)
+    private T Translate<T>(T control, string label) where T : Control
     {
-        var items = choices.ToArray();
+        captions.Add((control, label));
+        control.Text = UiText.Get(label);
+        return control;
+    }
+
+    private CheckBox Check(string text) => Translate(new CheckBox { AutoSize = true }, text);
+    private static ComboBox Choice() => new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
+    private static void Bind(ComboBox box, IEnumerable<(string Id, string Label)> choices, string selected)
+    {
+        var items = choices.Select(option => new ChoiceItem(option.Id, UiText.Get(option.Label))).ToArray();
+        box.Items.Clear();
         box.Items.AddRange(items);
         box.SelectedItem = items.First(item => item.Id == selected);
     }
 
-    private static FormsButton ActionButton(string text, Action action)
+    private FormsButton ActionButton(string text, Action action)
     {
-        var button = new FormsButton { Text = UiText.Get(text), AutoSize = true };
+        var button = Translate(new FormsButton { AutoSize = true }, text);
         button.Click += (_, _) => action();
         return button;
     }

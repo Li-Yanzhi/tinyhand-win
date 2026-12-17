@@ -5,6 +5,10 @@ namespace TinyHand;
 internal static class UiText
 {
     private static volatile bool chinese = UsesChinese("system", CultureInfo.CurrentUICulture);
+    internal static IReadOnlyList<(string Id, string Label)> Languages { get; } =
+        [("system", "System default"), ("en", "English"), ("zh-CN", "简体中文")];
+
+    internal static bool Supports(string? preference) => Languages.Any(item => item.Id == preference);
 
     internal static bool UsesChinese(string preference, CultureInfo culture) =>
         preference == "zh-CN" || preference == "system" && culture.TwoLetterISOLanguageName == "zh";
@@ -99,6 +103,7 @@ internal static class UiText
         ["Could not load tap sound: {0}"] = "无法加载点击音效：{0}",
         ["Could not play tap sound: {0}"] = "无法播放点击音效：{0}",
         ["Could not save tap sound: {0}"] = "无法保存点击音效设置：{0}",
+        ["Could not save the language preference: {0}"] = "无法保存语言设置：{0}",
         ["Could not write automation state: {0}"] = "无法写入自动化状态：{0}",
         ["Unknown TinyHand style: {0}"] = "未知的 TinyHand 样式：{0}",
         ["Removed the style, but could not delete its PNG: {0}"] = "已移除样式，但无法删除 PNG 文件：{0}",

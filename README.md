@@ -17,6 +17,6 @@ Run the unsigned installer, then open **TinyHand** from the Start menu. Setup do
 | Click the app underneath | Hold `Alt` or double-tap `Shift` to toggle pass-through |
 | Clear or exit | `Ctrl+Alt+X` clears ink; `Esc` turns the pointer off |
 
-Right-click the tray icon to open **Settings** or switch languages. Share your **entire screen** if you want viewers to see the overlay.
+Right-click the tray icon and use **Language** to switch immediately, or change it in **Settings**. Share your **entire screen** if you want viewers to see the overlay.
 
 [Build and automation](docs/usage.md) · [MIT License](LICENSE) · Based on [nilbuild/tinyhand](https://github.com/nilbuild/tinyhand)

@@ -37,7 +37,7 @@ internal sealed class TinyHandApp : ApplicationContext
     {
         tray = new(() => (settings.Catalog(), style), open => { menuOpen = open; UpdateInput(); },
             Toggle, Clear, choice => { if (Pick(choice)) Activate(); },
-            () => SetSound(!SoundOn), ShowSettings, ExitThread);
+            () => SetSound(!SoundOn), ChangeLanguageFromTray, ShowSettings, ExitThread);
         hotkeys.Toggle += Toggle;
         hotkeys.Clear += Clear;
         hotkeys.SessionEnded += () => Deactivate(sessionEnded: true);
@@ -67,7 +67,7 @@ internal sealed class TinyHandApp : ApplicationContext
         tray.Warn(message);
     }
 
-    private void UpdateMenu() => tray.Update(Active, SoundOn);
+    private void UpdateMenu() => tray.Update(Active, SoundOn, settings.Language);
 
     private void Toggle()
     {
@@ -337,15 +337,41 @@ internal sealed class TinyHandApp : ApplicationContext
             return;
         }
         Deactivate();
-        using var window = new SettingsWindow(settings, ApplySettings, Import, Remove);
+        using var window = new SettingsWindow(settings, ApplySettings, ChangeLanguage, Import, Remove);
         settingsWindow = window;
         try { window.ShowDialog(); }
         finally { settingsWindow = null; }
     }
 
+    private void ChangeLanguageFromTray(string language)
+    {
+        try
+        {
+            ChangeLanguage(language);
+            settingsWindow?.RefreshLanguage(language);
+        }
+        catch (Exception ex) when (FileError(ex)) { Warn(ex.Message); }
+    }
+
+    private void ChangeLanguage(string language)
+    {
+        if (settings.Language == language)
+            return;
+        var next = settings with { Language = language };
+        try { files.Save(next); }
+        catch (Exception ex) when (FileError(ex))
+        {
+            throw new IOException(UiText.Format("Could not save the language preference: {0}", ex.Message), ex);
+        }
+        settings = next;
+        UiText.SetLanguage(language);
+        UpdateMenu();
+        RefreshToolbar();
+    }
+
     private void ApplySettings(Preferences candidate)
     {
-        candidate = candidate with { Hands = settings.Hands };
+        candidate = candidate with { Hands = settings.Hands, Language = settings.Language };
         candidate.Validate();
         RegisterShortcuts(candidate);
         try { files.Save(candidate); }
@@ -355,7 +381,6 @@ internal sealed class TinyHandApp : ApplicationContext
             throw;
         }
         settings = candidate;
-        UiText.SetLanguage(settings.Language);
         style = settings.Catalog().First(s => s.Id == settings.Style);
         RefreshToolbar();
         UpdateMenu();

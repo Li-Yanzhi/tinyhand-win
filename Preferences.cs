@@ -34,7 +34,7 @@ internal sealed record Preferences
     internal void Validate()
     {
         if (Style is null || Ink is null || Sound is null || InteractKey is null || Pins is null || Hands is null
-            || Language is not ("system" or "en" or "zh-CN")
+            || !UiText.Supports(Language)
             || Size is < 8 or > 20 || Fade is < 0 or > 60 || !Styles.Colors.ContainsKey(Ink)
             || !Styles.Sounds.Contains(Sound) || !InteractKeys.ContainsKey(InteractKey)
             || !Hotkey.TryParse(ToggleShortcut, out var toggle) || !Hotkey.TryParse(ClearShortcut, out var clear) || toggle == clear

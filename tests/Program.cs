@@ -2,9 +2,11 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Windows.Forms;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using TinyHand;
+using Button = TinyHand.Button;
 
 internal static class Tests
 {
@@ -16,6 +18,7 @@ internal static class Tests
         Shortcuts();
         Commands();
         Language();
+        LiveLanguage();
         string folder = Path.Combine(Path.GetTempPath(), "TinyHand.Win.Tests." + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try { FilesAndArtwork(folder, args is ["--package", var path] ? path : null); }
@@ -85,6 +88,50 @@ internal static class Tests
             "Localized errors must preserve parameter values.");
         UiText.SetLanguage("en");
         Assert(Styles.Laser.ToString() == "Laser dot", "Switching back to English must take effect.");
+    }
+
+    private static void LiveLanguage()
+    {
+        UiText.SetLanguage("en");
+        var changes = new List<string>();
+        using var window = new SettingsWindow(new Preferences { Language = "en" },
+            _ => throw new InvalidOperationException("Switching language must not save other settings."),
+            id => { changes.Add(id); UiText.SetLanguage(id); },
+            (_, _) => throw new InvalidOperationException("Unexpected hand import."),
+            _ => throw new InvalidOperationException("Unexpected hand removal."));
+
+        var controls = Descendants(window).ToArray();
+        var language = controls.OfType<ComboBox>().Single(box => ChoiceIndex(box, "English") >= 0);
+        var color = controls.OfType<ComboBox>().Single(box => ChoiceIndex(box, "Red") >= 0);
+        var shortcut = controls.OfType<TextBox>().Single(box => box.Text == "Ctrl+Alt+H");
+        var pins = controls.OfType<CheckedListBox>().Single();
+        var extra = Styles.BuiltIn.Single(item => item.Id == "pink");
+        pins.SetItemChecked(pins.Items.IndexOf(extra), true);
+        color.SelectedIndex = ChoiceIndex(color, "Red");
+        shortcut.Text = "Ctrl+Alt+J";
+
+        language.SelectedIndex = ChoiceIndex(language, "简体中文");
+        Assert(window.Text == "TinyHand 设置" && controls.OfType<Label>().Any(label => label.Text == "语言")
+            && color.Text == "红色", "The open Settings window must update immediately in Chinese.");
+        Assert(shortcut.Text == "Ctrl+Alt+J" && pins.CheckedItems.Contains(extra),
+            "Switching language must preserve pending settings edits.");
+
+        language.SelectedIndex = ChoiceIndex(language, "English");
+        Assert(window.Text == "TinyHand Settings" && color.Text == "Red" && changes.SequenceEqual(["zh-CN", "en"]),
+            "Switching back must update the open window and save each language only once.");
+
+        static int ChoiceIndex(ComboBox box, string label) =>
+            Array.FindIndex(box.Items.Cast<object>().ToArray(), item => item.ToString() == label);
+
+        static IEnumerable<Control> Descendants(Control root)
+        {
+            foreach (Control child in root.Controls)
+            {
+                yield return child;
+                foreach (var nested in Descendants(child))
+                    yield return nested;
+            }
+        }
     }
 
     private static void FilesAndArtwork(string folder, string? package)
