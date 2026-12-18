@@ -26,7 +26,7 @@ internal static class Program
         {
             if (background)
                 return 0;
-            try { CommandPipe.Send(name, text ?? "settings"); }
+            try { CommandPipe.Send(name, text ?? "open"); }
             catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
             {
                 MessageBox.Show(UiText.Format("Could not reach TinyHand: {0}", ex.Message), "TinyHand");
@@ -36,12 +36,15 @@ internal static class Program
         }
 
         var dispatcher = Dispatcher.CurrentDispatcher;
-        using var app = new TinyHandApp();
+        using var app = new TinyHandApp(new LocalFiles(LocalFiles.DefaultFolder));
         using var pipe = new CommandPipe(name,
             command => dispatcher.BeginInvoke(() => app.Handle(command)),
             error => dispatcher.BeginInvoke(() => app.Warn(error)));
         if (text is not null && Command.TryParse(text, out var initial))
             dispatcher.BeginInvoke(() => app.Handle(initial));
+        else if (!background)
+            dispatcher.BeginInvoke(() => app.Open(firstLaunch: true));
+        dispatcher.BeginInvoke(new Action(async () => await app.CheckForUpdatesAsync()));
         Application.Run(app);
         return 0;
     }

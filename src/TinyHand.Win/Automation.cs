@@ -8,9 +8,9 @@ internal readonly record struct Command(string Action, string? Argument = null)
     internal static bool TryParse(string text, out Command command)
     {
         command = default;
-        if (text == "settings")
+        if (text is "open" or "settings")
         {
-            command = new("settings");
+            command = new(text);
             return true;
         }
         if (text.Length > 128 || !text.StartsWith("tinyhand://", StringComparison.OrdinalIgnoreCase))

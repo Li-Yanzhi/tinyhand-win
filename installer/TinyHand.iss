@@ -43,6 +43,8 @@ en.RuntimeDownloadError=Could not download or verify the .NET Desktop Runtime. C
 zh.RuntimeDownloadError=无法下载或校验 .NET 桌面运行时。请检查网络连接，或手动安装 x64 .NET 10 桌面运行时。
 en.RuntimeRestart=Restart Windows to finish installing the .NET Desktop Runtime, then run TinyHand Setup again.
 zh.RuntimeRestart=请重启 Windows 以完成 .NET 桌面运行时安装，再次运行 TinyHand 安装程序。
+en.UpdateWaitError=Could not wait for TinyHand to exit. Close TinyHand and run the installer again.
+zh.UpdateWaitError=无法等待 TinyHand 退出。请关闭 TinyHand 后重新运行安装程序。
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -52,6 +54,7 @@ Name: "{autoprograms}\TinyHand"; Filename: "{app}\TinyHand.Win.exe"; WorkingDir:
 
 [Run]
 Filename: "{app}\TinyHand.Win.exe"; WorkingDir: "{app}"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TinyHand.Win.exe"; Parameters: "--background"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdate
 
 [Code]
 const
@@ -62,6 +65,18 @@ const
 
 var
   DownloadPage: TDownloadWizardPage;
+
+function OpenProcess(Access: LongWord; Inherit: Boolean; ProcessId: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
 
 procedure InitializeWizard;
 begin
@@ -98,9 +113,33 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code: Integer;
+  Code, ProcessId: Integer;
+  ProcessHandle: THandle;
 begin
   Result := '';
+  if IsUpdate then
+  begin
+    ProcessId := StrToIntDef(ExpandConstant('{param:UPDATEPID|0}'), 0);
+    if ProcessId <= 0 then
+    begin
+      Result := CustomMessage('UpdateWaitError');
+      Exit;
+    end;
+    ProcessHandle := OpenProcess($00100000, False, ProcessId);
+    if ProcessHandle <> 0 then
+    begin
+      try
+        if WaitForSingleObject(ProcessHandle, 30000) <> 0 then
+          Result := CustomMessage('UpdateWaitError');
+      finally
+        CloseHandle(ProcessHandle);
+      end;
+    end
+    else if DLLGetLastError <> 87 then
+      Result := CustomMessage('UpdateWaitError');
+    if Result <> '' then
+      Exit;
+  end;
   if HasDesktopRuntime then
     Exit;
 

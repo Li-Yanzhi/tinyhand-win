@@ -38,6 +38,10 @@ internal static class Native
 
     internal static bool Down(Keys key) => (GetAsyncKeyState((int)key) & 0x8000) != 0;
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DestroyIcon(nint icon);
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetWindowPos(nint window, nint order, int x, int y, int width, int height, uint flags);

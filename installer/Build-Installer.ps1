@@ -17,7 +17,7 @@ $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "TinyHand.Build.$([guid]::NewGuid().ToString('N'))")).FullName
 try {
     $payload = Join-Path $work 'payload'
-    dotnet publish (Join-Path $repo 'TinyHand.Win.csproj') -c Release -r win-x64 --self-contained false `
+    dotnet publish (Join-Path $repo 'src\TinyHand.Win\TinyHand.Win.csproj') -c Release -r win-x64 --self-contained false `
         -p:DebugType=None -p:Version=$Version -o $payload
 
     Add-Type -AssemblyName System.Drawing

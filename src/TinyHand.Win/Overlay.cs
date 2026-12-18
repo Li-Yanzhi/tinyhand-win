@@ -72,6 +72,50 @@ internal sealed class Stroke(Point start, uint rgb, double width)
     }
 }
 
+internal sealed class InkHistory
+{
+    internal const double FadeDuration = 0.6;
+    internal readonly List<Stroke> Strokes = [];
+    private List<Stroke>? cleared;
+    private double restoreUntil;
+
+    internal void Clear(double now)
+    {
+        Prune(now);
+        if (Strokes.Count == 0)
+            return;
+        cleared = [.. Strokes];
+        restoreUntil = now + 8;
+        Strokes.Clear();
+    }
+
+    internal bool Undo(double now)
+    {
+        Prune(now);
+        if (Strokes.Count > 0)
+            Strokes.RemoveAt(Strokes.Count - 1);
+        else if (cleared is not null)
+        {
+            Strokes.AddRange(cleared);
+            cleared = null;
+        }
+        else
+            return false;
+        return true;
+    }
+
+    internal void Prune(double now)
+    {
+        Strokes.RemoveAll(stroke => stroke.FadeAt <= now - FadeDuration);
+        if (now >= restoreUntil)
+            cleared = null;
+        else
+            cleared?.RemoveAll(stroke => stroke.FadeAt <= now - FadeDuration);
+        if (cleared?.Count == 0)
+            cleared = null;
+    }
+}
+
 internal sealed class Overlay : IDisposable
 {
     private static readonly Brush LaserGlow = new RadialGradientBrush(
@@ -83,7 +127,7 @@ internal sealed class Overlay : IDisposable
     private readonly HwndSource source;
     private readonly DrawingVisual ink = new(), pointer = new();
     private readonly Bounds bounds;
-    private readonly List<Stroke> finished = [];
+    private readonly InkHistory history;
     private Stroke? writing;
     private Point? start;
     private bool inkDirty = true;
@@ -95,9 +139,10 @@ internal sealed class Overlay : IDisposable
     private int previousSize;
     private bool previousShadow;
 
-    internal Overlay(Bounds bounds)
+    internal Overlay(Bounds bounds, InkHistory? history = null)
     {
         this.bounds = bounds;
+        this.history = history ?? new();
         var options = new HwndSourceParameters("TinyHand overlay", bounds.Width, bounds.Height)
         {
             PositionX = bounds.X, PositionY = bounds.Y, WindowStyle = Native.Popup,
@@ -153,17 +198,32 @@ internal sealed class Overlay : IDisposable
         if (writing is null)
             return;
         writing.FadeAt = fadeSeconds == 0 ? null : now + fadeSeconds;
-        finished.Add(writing);
+        history.Strokes.Add(writing);
         writing = null;
         inkDirty = true;
     }
 
-    internal void Clear()
+    internal void Clear(double now)
     {
         start = null;
         writing = null;
-        finished.Clear();
+        history.Clear(now);
         inkDirty = true;
+    }
+
+    internal void Undo(double now)
+    {
+        if (writing is not null)
+        {
+            start = null;
+            writing = null;
+            inkDirty = true;
+        }
+        else
+        {
+            history.Undo(now);
+            inkDirty = true;
+        }
     }
 
     internal void Frame(Pixel cursor, HandArt? art, bool visible, int size, bool shadow, double now)
@@ -221,13 +281,13 @@ internal sealed class Overlay : IDisposable
 
     private void PaintInk(double now)
     {
-        const double duration = 0.6;
-        bool fading = finished.Any(stroke => stroke.FadeAt <= now);
+        const double duration = InkHistory.FadeDuration;
+        bool fading = history.Strokes.Any(stroke => stroke.FadeAt <= now);
+        history.Prune(now);
         if (!inkDirty && !fading)
             return;
-        finished.RemoveAll(stroke => stroke.FadeAt <= now - duration);
         using var ctx = ink.RenderOpen();
-        foreach (var stroke in finished)
+        foreach (var stroke in history.Strokes)
         {
             if (stroke.FadeAt is double at && at < now)
             {

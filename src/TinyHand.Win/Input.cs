@@ -100,7 +100,18 @@ internal sealed class InputCapture : IDisposable
         worker = dispatcher ?? throw new InvalidOperationException("The input dispatcher did not start.");
     }
 
-    internal bool Through => through;
+    internal void ToggleThrough() => worker.Invoke(() =>
+    {
+        if (enabled)
+            SwitchThrough();
+    });
+
+    private void SwitchThrough()
+    {
+        through = !through;
+        events.Enqueue(new(InputKind.ToggleThrough, default));
+    }
+
     internal void Configure(InputOptions value) => options = value;
     internal bool Next(out InputEvent input) => events.TryDequeue(out input);
 
@@ -224,10 +235,7 @@ internal sealed class InputCapture : IDisposable
                     && !Native.Down(Keys.LWin) && !Native.Down(Keys.RWin))
                     shift.Begin(time);
                 if (!down && shift.End(time))
-                {
-                    through = !through;
-                    events.Enqueue(new(InputKind.ToggleThrough, default));
-                }
+                    SwitchThrough();
             }
             else if (down)
                 shift.Cancel();

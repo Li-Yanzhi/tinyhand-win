@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Media;
+using System.Net.Http;
 using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -10,14 +11,20 @@ namespace TinyHand;
 
 internal sealed class TinyHandApp : ApplicationContext
 {
-    private readonly LocalFiles files = new(LocalFiles.DefaultFolder);
+    private readonly LocalFiles files;
     private readonly Stopwatch time = Stopwatch.StartNew();
     private readonly InputCapture capture = new();
     private readonly HotkeyWindow hotkeys = new();
     private readonly Timer timer = new() { Interval = 15 };
     private readonly Toolbar toolbar = new();
     private readonly TrayMenu tray;
+    private readonly CancellationTokenSource updateCancellation = new();
+    private static Version CurrentVersion => typeof(TinyHandApp).Assembly.GetName().Version
+        ?? throw new InvalidOperationException("The application version is unavailable.");
+    private DownloadedUpdate? pendingUpdate;
+    private bool installingUpdate, checkingUpdates, announceUpdate;
     private Preferences settings = new();
+    private readonly Dictionary<(string Device, Size Size), InkHistory> inkByScreen = [];
     private Overlay? overlay;
     private Screen? screen;
     private Rectangle[] workAreas = [];
@@ -27,18 +34,29 @@ internal sealed class TinyHandApp : ApplicationContext
     private SettingsWindow? settingsWindow;
     private InputOptions? inputOptions;
     private double revealUntil;
-    private bool menuOpen, exiting, stateError;
+    private bool menuOpen, guideOpen, guideSeen, exiting, disposed, stateError;
+    private PointerMode mode;
     private volatile bool screensChanged;
     private bool Active => overlay is not null;
+    private bool InputPaused => menuOpen || toolbar.IsMenuOpen || guideOpen || installingUpdate;
     private bool SoundOn => style == Styles.Laser ? settings.LaserSound : settings.HandSound;
     private uint Ink => Styles.Colors[settings.Ink] ?? style.Ink;
 
-    internal TinyHandApp()
+    internal TinyHandApp(LocalFiles files)
     {
-        tray = new(() => (settings.Catalog(), style), open => { menuOpen = open; UpdateInput(); },
-            Toggle, Clear, choice => { if (Pick(choice)) Activate(); },
-            () => SetSound(!SoundOn), ChangeLanguageFromTray, ShowSettings, ExitThread);
+        this.files = files;
+        tray = new(() => (settings.Catalog(), style, settings.Pins), open =>
+            {
+                menuOpen = open;
+                UpdateInput();
+                if (!open)
+                    AnnounceUpdateIfIdle();
+            },
+            Toggle, Clear, Undo, capture.ToggleThrough, choice => { if (Pick(choice)) Activate(); },
+            () => SetSound(!SoundOn), ChangeLanguageFromTray, ShowSettings, ShowQuickStart,
+            CurrentVersion, CheckUpdatesFromTray, InstallUpdateFromTray, ExitThread);
         hotkeys.Toggle += Toggle;
+        toolbar.MenuChanged += UpdateInput;
         hotkeys.Clear += Clear;
         hotkeys.SessionEnded += () => Deactivate(sessionEnded: true);
         timer.Tick += (_, _) => Tick();
@@ -49,6 +67,11 @@ internal sealed class TinyHandApp : ApplicationContext
             Warn(UiText.Format("Could not read preferences; using defaults. {0}", ex.Message));
         }
         UiText.SetLanguage(settings.Language);
+        try { guideSeen = settings.QuickStartSeen || files.HasSeenQuickStart(); }
+        catch (Exception ex) when (FileError(ex))
+        {
+            Warn(UiText.Format("Could not read the quick start preference: {0}", ex.Message));
+        }
         style = settings.Catalog().FirstOrDefault(candidate => candidate.Id == settings.Style) ?? Styles.BuiltIn[0];
         RegisterShortcuts(settings, warn: true);
         UpdateMenu();
@@ -67,7 +90,150 @@ internal sealed class TinyHandApp : ApplicationContext
         tray.Warn(message);
     }
 
-    private void UpdateMenu() => tray.Update(Active, SoundOn, settings.Language);
+    private void UpdateMenu() => tray.Update(mode, SoundOn, settings.Language);
+
+    private void UpdateMode()
+    {
+        var next = !Active ? PointerMode.Off : capture.IsPassing() ? PointerMode.Through : PointerMode.Drawing;
+        if (mode == next)
+            return;
+        mode = next;
+        UpdateMenu();
+        RefreshToolbar();
+    }
+
+    internal void Open(bool firstLaunch = false)
+    {
+        if (!guideSeen)
+            ShowQuickStart();
+        else if (!firstLaunch)
+            ShowSettings();
+    }
+
+    private void ShowQuickStart()
+    {
+        if (guideOpen || exiting)
+            return;
+        guideOpen = true;
+        UpdateInput();
+        try
+        {
+            string clickThrough = settings.InteractKey == "Off"
+                ? UiText.Get("Use Click-through from the tray menu to click the app underneath.")
+                : UiText.Format("Hold {0} to click the app underneath, or use Click-through from the tray menu.", settings.InteractKey);
+            MessageBox.Show(settingsWindow,
+                UiText.Format("TinyHand is running in the Windows notification area. Click its tray icon to turn on the pointer.\n\n{0}: Turn the pointer on or off.\n{1}: Clear annotations.\nEsc: Turn the pointer off.\n\n{2}\n\nOpen Quick start from the tray menu to see this guide again.",
+                    settings.ToggleShortcut, settings.ClearShortcut, clickThrough),
+                UiText.Get("TinyHand quick start"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!guideSeen && !exiting)
+            {
+                guideSeen = true;
+                files.MarkQuickStartSeen();
+            }
+        }
+        catch (Exception ex) when (FileError(ex))
+        {
+            Warn(UiText.Format("Could not save the quick start preference: {0}", ex.Message));
+        }
+        finally
+        {
+            guideOpen = false;
+            if (!exiting)
+                UpdateInput();
+            AnnounceUpdateIfIdle();
+        }
+    }
+
+    private async void CheckUpdatesFromTray() => await CheckForUpdatesAsync(manual: true);
+
+    private async void InstallUpdateFromTray() => await InstallUpdateAsync();
+
+    internal async Task CheckForUpdatesAsync(bool manual = false)
+    {
+        if (exiting || checkingUpdates || installingUpdate)
+            return;
+        checkingUpdates = true;
+        tray.SetUpdateStatus(UpdateStatus.Checking, pendingUpdate?.Release.Version);
+        try
+        {
+            using var updateClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            var service = new UpdateService(updateClient, Path.Combine(LocalFiles.DefaultFolder, "updates"));
+            var progress = new Progress<UpdateStatus>(status =>
+            {
+                if (!exiting && checkingUpdates)
+                    tray.SetUpdateStatus(status, pendingUpdate?.Release.Version);
+            });
+            var downloaded = await service.CheckAsync(CurrentVersion, updateCancellation.Token, progress);
+            if (exiting)
+                return;
+            announceUpdate = downloaded is not null && (announceUpdate || manual || pendingUpdate?.Release != downloaded.Release);
+            pendingUpdate = downloaded;
+            tray.SetUpdateStatus(downloaded is null ? UpdateStatus.Current : UpdateStatus.Ready, downloaded?.Release.Version);
+            AnnounceUpdateIfIdle();
+        }
+        catch (OperationCanceledException) when (updateCancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (FileError(ex) || ex is HttpRequestException or JsonException or TimeoutException)
+        {
+            if (!exiting)
+            {
+                tray.SetUpdateStatus(UpdateStatus.Failed, pendingUpdate?.Release.Version);
+                var message = UiText.Format("Could not check or download updates: {0}", ex.Message);
+                if (manual && !Active)
+                    Warn(message);
+                else
+                    Trace.TraceWarning(message);
+            }
+        }
+        finally { checkingUpdates = false; }
+    }
+
+    private void AnnounceUpdateIfIdle()
+    {
+        if (!announceUpdate || pendingUpdate is null || exiting || Active || guideOpen || settingsWindow is not null
+            || installingUpdate || menuOpen)
+            return;
+        announceUpdate = false;
+        tray.UpdateReady(pendingUpdate.Release.Version);
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (exiting || installingUpdate || checkingUpdates || pendingUpdate is not DownloadedUpdate update)
+            return;
+        installingUpdate = true;
+        UpdateInput();
+        try
+        {
+            if (MessageBox.Show(settingsWindow,
+                UiText.Format("TinyHand {0} is ready. Restart now to install the update?", update.Release.Version),
+                "TinyHand", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            if (exiting)
+                return;
+            Deactivate();
+            await update.VerifyAsync(updateCancellation.Token);
+            if (exiting)
+                return;
+            string destination = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            using var installer = Process.Start(new ProcessStartInfo(update.Path)
+            {
+                UseShellExecute = true,
+                Arguments = $"/SILENT /NORESTART /UPDATE=1 /UPDATEPID={Environment.ProcessId} /DIR=\"{destination}\"",
+            }) ?? throw new InvalidOperationException("The update installer did not start.");
+            ExitThread();
+        }
+        catch (OperationCanceledException) when (updateCancellation.IsCancellationRequested) { }
+        catch (Exception ex) when (FileError(ex) || ex is Win32Exception or InvalidOperationException)
+        {
+            Warn(UiText.Format("Could not install the update: {0}", ex.Message));
+        }
+        finally
+        {
+            installingUpdate = false;
+            if (!exiting)
+                UpdateInput();
+        }
+    }
 
     private void Toggle()
     {
@@ -108,18 +274,25 @@ internal sealed class TinyHandApp : ApplicationContext
             return;
         capture.Stop(sessionEnded);
         timer.Stop();
-        toolbar.Hide();
+        toolbar.HideActions();
         overlay?.Dispose();
         overlay = null;
+        inkByScreen.Clear();
         screen = null;
-        UpdateMenu();
+        UpdateMode();
         if (!exiting)
+        {
             SyncState();
+            AnnounceUpdateIfIdle();
+        }
     }
 
     private void ShowOn(Screen target)
     {
-        var next = new Overlay(target.Bounds);
+        var key = (target.DeviceName, target.Bounds.Size);
+        if (!inkByScreen.TryGetValue(key, out var history))
+            inkByScreen.Add(key, history = new InkHistory());
+        var next = new Overlay(target.Bounds, history);
         overlay?.Dispose();
         overlay = next;
         screen = target;
@@ -132,22 +305,15 @@ internal sealed class TinyHandApp : ApplicationContext
     {
         if (overlay is null)
             return;
-        var point = Cursor.Position;
         double now = time.Elapsed.TotalSeconds;
-        var target = Screen.FromPoint(point);
-        if (screensChanged || screen?.Bounds != target.Bounds)
+        bool displaysChanged = screensChanged;
+        if (displaysChanged)
         {
             screensChanged = false;
             workAreas = Screen.AllScreens.Select(s => s.WorkingArea).ToArray();
-            try { ShowOn(target); }
-            catch (Win32Exception ex)
-            {
-                Deactivate();
-                Warn(ex.Message);
-                return;
-            }
-            revealUntil = now + 1.5;
+            UpdateInput();
         }
+        bool modeToggled = false;
         while (capture.Next(out var input))
         {
             if (input.Kind == InputKind.Escape)
@@ -158,14 +324,20 @@ internal sealed class TinyHandApp : ApplicationContext
             if (input.Kind == InputKind.ToggleThrough)
             {
                 revealUntil = now + 2;
-                RefreshToolbar();
+                modeToggled = true;
                 continue;
             }
-            if (!target.Bounds.Contains(input.Point))
+            if (screen?.Bounds.Contains(input.Point) != true)
             {
-                if (input.Kind == InputKind.Release && input.Button == Button.Left)
-                    overlay.EndStroke(now, settings.Fade);
-                continue;
+                var inputScreen = Screen.FromPoint(input.Point);
+                if (!inputScreen.Bounds.Contains(input.Point))
+                {
+                    if (input.Kind == InputKind.Release && input.Button == Button.Left)
+                        overlay.EndStroke(now, settings.Fade);
+                    continue;
+                }
+                if (!MoveOverlay(inputScreen, now))
+                    return;
             }
             switch (input.Kind)
             {
@@ -182,24 +354,51 @@ internal sealed class TinyHandApp : ApplicationContext
                     break;
             }
         }
+        // Follow the live cursor only after dispatching queued events at their recorded positions.
+        var point = Cursor.Position;
+        var target = Screen.FromPoint(point);
+        if (!MoveOverlay(target, now, displaysChanged))
+            return;
+        UpdateMode();
+        if (modeToggled && (!settings.Toolbar || !toolbar.ShowsMode))
+            tray.ShowModeHint(mode);
         var bar = toolbar.Bounds;
         bool nearToolbar = point.X >= bar.Left - 16 && point.X <= bar.Right + 16
             && point.Y >= bar.Top - 16 && point.Y < target.WorkingArea.Bottom;
-        if (settings.Toolbar && !overlay.Drawing && (now < revealUntil || nearToolbar))
+        if (settings.Toolbar && !overlay.Drawing && (toolbar.IsMenuOpen || now < revealUntil || nearToolbar))
         {
             if (!toolbar.Visible) toolbar.Show();
         }
         else if (toolbar.Visible)
-            toolbar.Hide();
+            toolbar.HideActions();
         UpdateInput();
-        bool visible = !menuOpen && target.WorkingArea.Contains(point) && (!toolbar.Visible || !bar.Contains(point))
+        bool visible = !InputPaused && target.WorkingArea.Contains(point) && (!toolbar.Visible || !bar.Contains(point))
             && (settings.KeepHand || !capture.IsPassing() || overlay.Drawing);
         overlay.Frame(point, art, visible, settings.Size, settings.Shadow, now);
     }
 
+    private bool MoveOverlay(Screen target, double now, bool refresh = false)
+    {
+        if (!refresh && screen?.Bounds == target.Bounds)
+            return true;
+        try
+        {
+            overlay?.EndStroke(now, settings.Fade);
+            ShowOn(target);
+            revealUntil = now + 1.5;
+            return true;
+        }
+        catch (Win32Exception ex)
+        {
+            Deactivate();
+            Warn(ex.Message);
+            return false;
+        }
+    }
+
     private void UpdateInput()
     {
-        var next = new InputOptions(Preferences.InteractKeys[settings.InteractKey], settings.DoubleShift, menuOpen,
+        var next = new InputOptions(Preferences.InteractKeys[settings.InteractKey], settings.DoubleShift, InputPaused,
             toolbar.Visible ? toolbar.Bounds : Rectangle.Empty, workAreas);
         if (next != inputOptions)
         {
@@ -208,7 +407,9 @@ internal sealed class TinyHandApp : ApplicationContext
         }
     }
 
-    private void Clear() => overlay?.Clear();
+    private void Clear() => overlay?.Clear(time.Elapsed.TotalSeconds);
+
+    private void Undo() => overlay?.Undo(time.Elapsed.TotalSeconds);
 
     private HandArt? ReadArt(Style value) => value == Styles.Laser ? null : HandArt.Load(files.ArtPath(value), value.Type == "custom");
 
@@ -276,8 +477,8 @@ internal sealed class TinyHandApp : ApplicationContext
 
     private void RefreshToolbar() => toolbar.UpdateButtons(settings.Catalog()
         .Where(candidate => settings.Pins.Contains(candidate.Id))
-        .OrderBy(candidate => Array.IndexOf(settings.Pins, candidate.Id)), style, SoundOn, capture.Through,
-        pick: choice => Pick(choice), sound: () => SetSound(!SoundOn), clear: Clear, exit: () => Deactivate());
+        .OrderBy(candidate => Array.IndexOf(settings.Pins, candidate.Id)), style, SoundOn, mode,
+        pick: choice => Pick(choice), sound: () => SetSound(!SoundOn), clear: Clear, undo: Undo, exit: () => Deactivate());
 
     private void SyncState()
     {
@@ -304,6 +505,7 @@ internal sealed class TinyHandApp : ApplicationContext
             case "off": Deactivate(); break;
             case "toggle": Toggle(); break;
             case "clear": Clear(); break;
+            case "open": Open(); break;
             case "settings": ShowSettings(); break;
             case "style":
                 var match = settings.Catalog().FirstOrDefault(candidate => candidate.Id == command.Argument);
@@ -321,10 +523,10 @@ internal sealed class TinyHandApp : ApplicationContext
         if (!Hotkey.TryParse(value.ToggleShortcut, out var toggle) || !Hotkey.TryParse(value.ClearShortcut, out var clear)
             || toggle == clear)
             throw new InvalidDataException(UiText.Get("Use two different shortcuts with Ctrl or Alt and a letter, digit, or function key."));
-        if (hotkeys.TrySet(toggle, clear, out string error))
+        if (hotkeys.TrySet(toggle, clear, out string error, out bool clearFailed))
             return true;
         if (!warn)
-            throw new InvalidOperationException(error);
+            throw new ShortcutRegistrationException(clearFailed, error);
         Warn(error + " " + UiText.Get("Use the tray or change the shortcuts in Settings."));
         return false;
     }
@@ -337,10 +539,26 @@ internal sealed class TinyHandApp : ApplicationContext
             return;
         }
         Deactivate();
-        using var window = new SettingsWindow(settings, ApplySettings, ChangeLanguage, Import, Remove);
+        using var window = new SettingsWindow(settings, ApplySettings, ChangeLanguage, Import, Remove, files.ArtPath,
+            SetShortcutRecording);
         settingsWindow = window;
         try { window.ShowDialog(); }
-        finally { settingsWindow = null; }
+        finally
+        {
+            settingsWindow = null;
+            AnnounceUpdateIfIdle();
+        }
+    }
+
+    private bool SetShortcutRecording(bool recording)
+    {
+        if (exiting)
+            return false;
+        bool success = recording ? hotkeys.Suspend() : hotkeys.Resume();
+        if (!success)
+            Warn(UiText.Get(recording ? "Could not release the registered shortcuts."
+                : "One or more previous shortcuts could not be restored."));
+        return success;
     }
 
     private void ChangeLanguageFromTray(string language)
@@ -371,7 +589,7 @@ internal sealed class TinyHandApp : ApplicationContext
 
     private void ApplySettings(Preferences candidate)
     {
-        candidate = candidate with { Hands = settings.Hands, Language = settings.Language };
+        candidate = candidate with { Hands = settings.Hands, Language = settings.Language, QuickStartSeen = settings.QuickStartSeen };
         candidate.Validate();
         RegisterShortcuts(candidate);
         try { files.Save(candidate); }
@@ -427,7 +645,10 @@ internal sealed class TinyHandApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        if (exiting)
+            return;
         exiting = true;
+        updateCancellation.Cancel();
         settingsWindow?.Close();
         Deactivate();
         base.ExitThreadCore();
@@ -435,8 +656,12 @@ internal sealed class TinyHandApp : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !disposed)
         {
+            disposed = true;
+            exiting = true;
+            updateCancellation.Cancel();
+            updateCancellation.Dispose();
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             timer.Dispose();
             capture.Dispose();

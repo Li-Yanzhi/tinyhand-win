@@ -8,6 +8,7 @@ internal sealed record Preferences
 {
     public string Style { get; init; } = "lavender";
     public string Language { get; init; } = "system";
+    public bool QuickStartSeen { get; init; }
     public int Size { get; init; } = 13;
     public bool Shadow { get; init; } = true;
     public string Ink { get; init; } = "Match pointer";
@@ -49,6 +50,7 @@ internal sealed class LocalFiles(string folder)
     internal static readonly string DefaultFolder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TinyHand.Win");
     private readonly string preferences = Path.Combine(folder, "preferences.json");
+    private readonly string quickStart = Path.Combine(folder, "quick-start-seen");
     internal string StatePath { get; } = Path.Combine(folder, "state.json");
     internal string CustomFolder { get; } = Path.Combine(folder, "hands");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -71,6 +73,23 @@ internal sealed class LocalFiles(string folder)
     }
 
     internal void Save(Preferences settings) => Write(preferences, settings);
+
+    internal bool HasSeenQuickStart()
+    {
+        try
+        {
+            using var marker = File.OpenRead(quickStart);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal void MarkQuickStartSeen()
+    {
+        Directory.CreateDirectory(folder);
+        using var marker = File.Open(quickStart, FileMode.OpenOrCreate, FileAccess.Write);
+    }
 
     internal void State(bool active, Style style, bool soundOn, Style[] catalog) => Write(StatePath, new
     {

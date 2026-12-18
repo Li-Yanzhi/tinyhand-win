@@ -8,6 +8,6 @@
     <AssemblyName>TinyHand.Win.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\TinyHand.Win.csproj" />
+    <ProjectReference Include="..\src\TinyHand.Win\TinyHand.Win.csproj" />
   </ItemGroup>
 </Project>

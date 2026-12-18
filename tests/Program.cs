@@ -1,6 +1,9 @@
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Forms;
 using System.Windows.Media;
@@ -13,20 +16,157 @@ internal static class Tests
     [STAThread]
     private static void Main(string[] args)
     {
+        Updates().GetAwaiter().GetResult();
         Routing();
         DoubleShift();
+        DrawingHistory();
         Shortcuts();
         Commands();
         Language();
         LiveLanguage();
+        ToolbarFit();
         string folder = Path.Combine(Path.GetTempPath(), "TinyHand.Win.Tests." + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        try { FilesAndArtwork(folder, args is ["--package", var path] ? path : null); }
+        try
+        {
+            QuickStartStorage(Path.Combine(folder, "guide"));
+            FilesAndArtwork(folder, args is ["--package", var path] ? path : null);
+            if (args is ["--desktop"])
+                AppShutdown(Path.Combine(folder, "shutdown"));
+        }
         finally { Directory.Delete(folder, recursive: true); }
         Pipe();
         if (args is ["--desktop"])
             Desktop();
         Console.WriteLine("TinyHand Windows smoke tests passed.");
+    }
+
+    private static async Task Updates()
+    {
+        byte[] installer = [0x4D, 0x5A, 1, 2, 3];
+        string digest = "sha256:" + Convert.ToHexString(SHA256.HashData(installer)).ToLowerInvariant();
+        string Metadata(string tag = "v0.3.0", bool prerelease = false, string? hash = null, string? url = null) =>
+            JsonSerializer.Serialize(new
+            {
+                tag_name = tag, draft = false, prerelease,
+                assets = new[] { new
+                {
+                    name = "TinyHand.Win-Setup-x64.exe", size = installer.Length, digest = hash ?? digest,
+                    browser_download_url = url ?? $"https://github.com/Li-Yanzhi/tinyhand-win/releases/download/{tag}/TinyHand.Win-Setup-x64.exe",
+                } },
+            });
+        var current = new Version(0, 2, 0, 0);
+        Assert(UpdateRelease.Parse(Metadata(), current)?.Version == new Version(0, 3, 0), "Select a newer stable release.");
+        Assert(UpdateRelease.Parse(Metadata("v0.2.0"), current) is null
+            && UpdateRelease.Parse(Metadata("v0.1.0"), current) is null
+            && UpdateRelease.Parse(Metadata(prerelease: true), current) is null, "Do not downgrade or install a prerelease.");
+        foreach (string invalid in new[]
+        {
+            Metadata(hash: "sha256:invalid"),
+            Metadata(url: "https://example.com/TinyHand.Win-Setup-x64.exe"),
+            Metadata("latest"),
+        })
+        {
+            try { UpdateRelease.Parse(invalid, current); throw new Exception("Unsafe release metadata was accepted."); }
+            catch (InvalidDataException) { }
+        }
+
+        string folder = Path.Combine(Path.GetTempPath(), "TinyHand.Win.UpdateTests." + Guid.NewGuid().ToString("N"));
+        int downloads = 0;
+        bool corrupt = false, cancelDownload = false;
+        var stages = new List<UpdateStatus>();
+        var progress = new UpdateProgress(stages.Add);
+        using var cancellation = new CancellationTokenSource();
+        using var handler = new UpdateHandler(request =>
+        {
+            if (request.RequestUri?.Host == "api.github.com")
+            {
+                Assert(request.Headers.UserAgent.Count > 0, "GitHub update requests must include a User-Agent.");
+                return new(HttpStatusCode.OK) { Content = new StringContent(Metadata()) };
+            }
+            downloads++;
+            if (cancelDownload)
+            {
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            return new(HttpStatusCode.OK) { Content = new ByteArrayContent(corrupt ? [0x4D, 0x5A, 9, 9, 9] : installer) };
+        });
+        using var client = new HttpClient(handler);
+        var service = new UpdateService(client, folder);
+        try
+        {
+            var ready = await service.CheckAsync(current, CancellationToken.None, progress).ConfigureAwait(false)
+                ?? throw new Exception("A newer installer should be downloaded.");
+            Assert(File.ReadAllBytes(ready.Path).SequenceEqual(installer) && downloads == 1
+                && stages.SequenceEqual([UpdateStatus.Downloading]), "Report a real download and save the verified installer.");
+            await service.CheckAsync(current, CancellationToken.None, progress).ConfigureAwait(false);
+            Assert(downloads == 1 && stages.Count == 1, "Reuse a verified cached installer without showing a download.");
+
+            File.WriteAllBytes(ready.Path, [9]);
+            await service.CheckAsync(current, CancellationToken.None).ConfigureAwait(false);
+            Assert(downloads == 2, "Replace a corrupt cached installer.");
+            File.WriteAllBytes(ready.Path, [0x4D, 0x5A, 9, 9, 9]);
+            try { await ready.VerifyAsync(CancellationToken.None).ConfigureAwait(false); throw new Exception("A tampered installer was accepted."); }
+            catch (InvalidDataException) { }
+            File.Delete(ready.Path);
+            corrupt = true;
+            try { await service.CheckAsync(current, CancellationToken.None).ConfigureAwait(false); throw new Exception("A corrupt download was accepted."); }
+            catch (InvalidDataException) { }
+            Assert(!Directory.EnumerateFiles(folder).Any(), "Discard failed downloads and partial files.");
+
+            cancelDownload = true;
+            try { await service.CheckAsync(current, cancellation.Token).ConfigureAwait(false); throw new Exception("Cancellation was ignored."); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            Assert(!Directory.EnumerateFiles(folder).Any(), "Exiting must cancel updates without leaving partial files.");
+
+            using var missingClient = new HttpClient(new UpdateHandler(_ => new(HttpStatusCode.NotFound)));
+            Assert(await new UpdateService(missingClient, folder).CheckAsync(current, CancellationToken.None).ConfigureAwait(false) is null,
+                "A repository without published releases should not report an update.");
+            using var failedClient = new HttpClient(new UpdateHandler(_ => new(HttpStatusCode.Forbidden)));
+            try
+            {
+                await new UpdateService(failedClient, folder).CheckAsync(current, CancellationToken.None).ConfigureAwait(false);
+                throw new Exception("A GitHub API failure was ignored.");
+            }
+            catch (HttpRequestException) { }
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+    }
+
+    private sealed class UpdateHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+
+    private sealed class UpdateProgress(Action<UpdateStatus> report) : IProgress<UpdateStatus>
+    {
+        public void Report(UpdateStatus value) => report(value);
+    }
+
+    private static void DrawingHistory()
+    {
+        var firstMonitor = new InkHistory();
+        var secondMonitor = new InkHistory();
+        Stroke first = new(new System.Windows.Point(20, 20), Styles.Purple, 4);
+        Stroke last = new(new System.Windows.Point(25, 30), Styles.Purple, 4);
+        Stroke other = new(new System.Windows.Point(40, 35), Styles.Purple, 4);
+        firstMonitor.Strokes.AddRange([first, last]);
+        secondMonitor.Strokes.Add(other);
+        Assert(firstMonitor.Undo(1) && firstMonitor.Strokes.SequenceEqual([first]) && secondMonitor.Strokes.SequenceEqual([other]),
+            "Undo the latest stroke on this monitor only.");
+
+        firstMonitor.Clear(2);
+        firstMonitor.Clear(3);
+        Assert(firstMonitor.Strokes.Count == 0 && firstMonitor.Undo(4) && firstMonitor.Strokes.SequenceEqual([first]),
+            "Undo a recent clear even if Clear was pressed again on the empty monitor.");
+        firstMonitor.Clear(5);
+        Assert(!firstMonitor.Undo(14) && firstMonitor.Strokes.Count == 0, "Expired clear history must not reappear.");
+
+        other.FadeAt = 15;
+        secondMonitor.Clear(14);
+        Assert(!secondMonitor.Undo(16), "Undo must not restore ink whose fade elapsed on another monitor.");
     }
 
     private static void Routing()
@@ -65,6 +205,10 @@ internal static class Tests
         Assert(Hotkey.TryParse("Ctrl+F12", out _), "Support a function-key shortcut.");
         Assert(!Hotkey.TryParse("F12", out _) && !Hotkey.TryParse("Ctrl+Ctrl+H", out _)
             && !Hotkey.TryParse("Ctrl+Alt+123", out _), "Reject shortcuts that are ambiguous or would capture ordinary typing.");
+        Assert(Hotkey.TryCapture(Keys.Control | Keys.Alt | Keys.D3, out var recorded) && recorded == "Ctrl+Alt+3"
+            && Hotkey.TryParse(recorded, out _), "Record number keys using the configured shortcut format.");
+        Assert(Hotkey.TryCapture(Keys.Alt | Keys.F12, out recorded) && recorded == "Alt+F12"
+            && !Hotkey.TryCapture(Keys.Shift | Keys.A, out _), "Capture a valid function key without accepting ordinary typing.");
     }
 
     private static void Commands()
@@ -98,7 +242,9 @@ internal static class Tests
             _ => throw new InvalidOperationException("Switching language must not save other settings."),
             id => { changes.Add(id); UiText.SetLanguage(id); },
             (_, _) => throw new InvalidOperationException("Unexpected hand import."),
-            _ => throw new InvalidOperationException("Unexpected hand removal."));
+            _ => throw new InvalidOperationException("Unexpected hand removal."),
+            new LocalFiles(Path.GetTempPath()).ArtPath,
+            _ => true);
 
         var controls = Descendants(window).ToArray();
         var language = controls.OfType<ComboBox>().Single(box => ChoiceIndex(box, "English") >= 0);
@@ -107,13 +253,19 @@ internal static class Tests
         var pins = controls.OfType<CheckedListBox>().Single();
         var extra = Styles.BuiltIn.Single(item => item.Id == "pink");
         pins.SetItemChecked(pins.Items.IndexOf(extra), true);
+        var preview = controls.OfType<PictureBox>().Single();
+        var pointer = controls.OfType<ComboBox>().Single(box => box.Items.OfType<Style>().Any());
+        var original = preview.Image ?? throw new Exception("Settings must display the current pointer preview.");
+        pointer.SelectedItem = Styles.Laser;
+        Assert(preview.Image is not null && !ReferenceEquals(preview.Image, original) && preview.AccessibleName?.Contains("Laser dot") == true,
+            "The live preview should follow pointer selection.");
         color.SelectedIndex = ChoiceIndex(color, "Red");
         shortcut.Text = "Ctrl+Alt+J";
 
         language.SelectedIndex = ChoiceIndex(language, "简体中文");
         Assert(window.Text == "TinyHand 设置" && controls.OfType<Label>().Any(label => label.Text == "语言")
             && color.Text == "红色", "The open Settings window must update immediately in Chinese.");
-        Assert(shortcut.Text == "Ctrl+Alt+J" && pins.CheckedItems.Contains(extra),
+        Assert(shortcut.Text == "Ctrl+Alt+J" && pins.CheckedItems.Contains(extra) && preview.AccessibleName?.Contains("激光点") == true,
             "Switching language must preserve pending settings edits.");
 
         language.SelectedIndex = ChoiceIndex(language, "English");
@@ -134,13 +286,49 @@ internal static class Tests
         }
     }
 
+    private static void ToolbarFit()
+    {
+        UiText.SetLanguage("en");
+        using var toolbar = new Toolbar();
+        var actions = Enumerable.Range(0, 8)
+            .Select(i => new Style($"test-{i}", $"Long custom pointer name {i}", "custom", 0)).ToArray();
+        var panel = toolbar.Controls.OfType<FlowLayoutPanel>().Single();
+        void NoOp() { }
+        toolbar.UpdateButtons(actions, actions[0], true, PointerMode.Through, _ => { }, NoOp, NoOp, NoOp, NoOp);
+        toolbar.Place(new Rectangle(0, 0, 320, 480));
+        var visible = panel.Controls.OfType<System.Windows.Forms.Button>().ToArray();
+        var more = visible.Single(button => button.Text == "More...");
+        Assert(panel.GetPreferredSize(Size.Empty).Width <= 320 && visible.Any(button => button.Text == "Undo"),
+            "A narrow toolbar must fit with an overflow entry and keep Undo directly available.");
+        var available = visible.Select(button => button.Text)
+            .Concat(more.ContextMenuStrip?.Items.Cast<ToolStripItem>().Select(item => item.Text) ?? []);
+        Assert(actions.All(action => available.Contains(action.Name)), "Every pointer must remain reachable through toolbar overflow.");
+        toolbar.Place(new Rectangle(0, 0, 2800, 480));
+        Assert(panel.Controls.OfType<System.Windows.Forms.Button>().Count() == 12,
+            "Moving to a wider monitor restores all buttons without an overflow entry.");
+    }
+
+    private static void QuickStartStorage(string folder)
+    {
+        var files = new LocalFiles(folder);
+        Assert(!files.HasSeenQuickStart(), "A missing guide marker must leave the guide available.");
+        Directory.CreateDirectory(folder);
+        string preferences = Path.Combine(folder, "preferences.json");
+        const string invalid = """{"style":"space","fade":120}""";
+        File.WriteAllText(preferences, invalid);
+
+        files.MarkQuickStartSeen();
+        Assert(new LocalFiles(folder).HasSeenQuickStart() && File.ReadAllText(preferences) == invalid,
+            "Acknowledging the guide must survive a restart and leave invalid preferences untouched.");
+    }
+
     private static void FilesAndArtwork(string folder, string? package)
     {
         var files = new LocalFiles(folder);
-        var settings = files.Load() with { Style = "laser", Fade = 0, InteractKey = "Ctrl", Language = "zh-CN" };
+        var settings = files.Load() with { Style = "laser", Fade = 0, InteractKey = "Ctrl", Language = "zh-CN", QuickStartSeen = true };
         files.Save(settings);
         var saved = files.Load();
-        Assert(saved.Style == "laser" && saved.Fade == 0 && saved.InteractKey == "Ctrl" && saved.Language == "zh-CN",
+        Assert(saved.Style == "laser" && saved.Fade == 0 && saved.InteractKey == "Ctrl" && saved.Language == "zh-CN" && saved.QuickStartSeen,
             "Preferences, including language selection, must round-trip.");
         string assets = Path.Combine(package ?? AppContext.BaseDirectory, "assets");
         Assert(saved.Catalog().Count(s => s.Type == "hand") == 36, "All 36 upstream hand styles must be available.");
@@ -229,7 +417,36 @@ internal static class Tests
         input.Configure(new(System.Windows.Forms.Keys.None, false, true, Rectangle.Empty, []));
         input.Start();
         input.Stop(sessionEnded: true);
+        ShortcutSuspension();
         Console.WriteLine("Native overlay, drawing and pass-only hooks verified.");
+    }
+
+    private static void AppShutdown(string folder)
+    {
+        var files = new LocalFiles(folder);
+        files.Save(new Preferences { ToggleShortcut = "Ctrl+Alt+Shift+F8", ClearShortcut = "Ctrl+Alt+Shift+F11" });
+        using (var app = new TinyHandApp(files))
+        using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
+        {
+            timer.Tick += (_, _) => { timer.Stop(); app.ExitThread(); };
+            timer.Start();
+            Application.Run(app);
+        }
+        Assert(!File.Exists(files.StatePath), "WinForms and the caller can both dispose the application after a clean exit.");
+    }
+
+    private static void ShortcutSuspension()
+    {
+        bool validToggle = Hotkey.TryParse("Ctrl+Alt+Shift+F8", out var toggle);
+        bool validClear = Hotkey.TryParse("Ctrl+Alt+Shift+F11", out var clear);
+        Assert(validToggle && validClear, "The native test chords must parse.");
+        using var app = new HotkeyWindow();
+        using var probe = new HotkeyWindow();
+        Assert(app.TrySet(toggle, clear, out _, out _) && app.Suspend(),
+            "The application must release its registered shortcuts while recording.");
+        Assert(probe.TrySet(toggle, clear, out _, out _) && probe.Suspend(),
+            "Both previously registered combinations must become available.");
+        Assert(app.Resume() && !probe.Resume(), "Ending capture must restore the application's shortcut registrations.");
     }
 
     private static void Assert(bool value, string error)
