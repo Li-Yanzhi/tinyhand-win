@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Compiler,
+    [string] $Version = '0.0.0',
     [string] $OutputDirectory = (Join-Path $PSScriptRoot '..\artifacts\installer')
 )
 
@@ -9,9 +10,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 $repo = Split-Path -Parent $PSScriptRoot
-$version = (Get-Content -LiteralPath (Join-Path $repo 'VERSION') -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw 'VERSION must contain a numeric major.minor.patch version.'
+$parsedVersion = $null
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
+    -not [version]::TryParse($Version, [ref] $parsedVersion) -or $Version -ne $parsedVersion.ToString(3) -or
+    $parsedVersion.Major -gt 65534 -or $parsedVersion.Minor -gt 65534 -or $parsedVersion.Build -gt 65534) {
+    throw 'Version must contain three canonical numeric components from 0 to 65534.'
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "TinyHand.Build.$([guid]::NewGuid().ToString('N'))")).FullName
@@ -19,6 +22,10 @@ try {
     $payload = Join-Path $work 'payload'
     dotnet publish (Join-Path $repo 'src\TinyHand.Win\TinyHand.Win.csproj') -c Release -r win-x64 --self-contained false `
         -p:DebugType=None -p:Version=$Version -o $payload
+    $appVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $payload 'TinyHand.Win.dll')).Version
+    if ($appVersion.ToString(3) -ne $Version -or $appVersion.Revision -ne 0) {
+        throw "The published app version $appVersion does not match $Version."
+    }
 
     Add-Type -AssemblyName System.Drawing
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $payload 'assets') -Filter 'hand_*.png' -File) {

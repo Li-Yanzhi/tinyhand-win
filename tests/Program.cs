@@ -57,6 +57,9 @@ internal static class Tests
             });
         var current = new Version(0, 2, 0, 0);
         Assert(UpdateRelease.Parse(Metadata(), current)?.Version == new Version(0, 3, 0), "Select a newer stable release.");
+        Assert(UpdateRelease.Parse(Metadata("v2026.1218.7"), current)?.Version == new Version(2026, 1218, 7)
+            && UpdateRelease.Parse(Metadata("v2026.1218.7"), new Version(2026, 1218, 8, 0)) is null,
+            "Date-based releases must upgrade old clients without downgrading a newer build from the same day.");
         Assert(UpdateRelease.Parse(Metadata("v0.2.0"), current) is null
             && UpdateRelease.Parse(Metadata("v0.1.0"), current) is null
             && UpdateRelease.Parse(Metadata(prerelease: true), current) is null, "Do not downgrade or install a prerelease.");

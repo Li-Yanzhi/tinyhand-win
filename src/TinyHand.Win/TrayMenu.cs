@@ -121,10 +121,11 @@ internal sealed class TrayMenu : IDisposable
             UpdateStatus.Downloading => UiText.Get("Downloading update..."),
             UpdateStatus.Current => UiText.Get("TinyHand is up to date."),
             UpdateStatus.Failed => UiText.Get("Update check failed. Try again."),
+            UpdateStatus.LocalBuild => UiText.Get("Updates are disabled for local builds."),
             _ => UiText.Get("Not checked yet."),
         };
         checkItem.Text = UiText.Get("Check for updates");
-        checkItem.Enabled = status is not (UpdateStatus.Checking or UpdateStatus.Downloading);
+        checkItem.Enabled = status is not (UpdateStatus.LocalBuild or UpdateStatus.Checking or UpdateStatus.Downloading);
         updateItem.Text = UiText.Get("Restart to update...");
         updateItem.Visible = downloaded is not null;
         updateItem.Enabled = checkItem.Enabled;

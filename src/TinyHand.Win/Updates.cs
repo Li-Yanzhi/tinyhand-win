@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace TinyHand;
 
-internal enum UpdateStatus { Idle, Checking, Downloading, Current, Ready, Failed }
+internal enum UpdateStatus { Idle, LocalBuild, Checking, Downloading, Current, Ready, Failed }
 
 internal sealed record UpdateRelease(Version Version, Uri DownloadUrl, long Size, string Sha256)
 {

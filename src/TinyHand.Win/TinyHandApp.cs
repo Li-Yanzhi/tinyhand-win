@@ -21,6 +21,7 @@ internal sealed class TinyHandApp : ApplicationContext
     private readonly CancellationTokenSource updateCancellation = new();
     private static Version CurrentVersion => typeof(TinyHandApp).Assembly.GetName().Version
         ?? throw new InvalidOperationException("The application version is unavailable.");
+    private static bool IsLocalBuild => CurrentVersion == new Version(0, 0, 0, 0);
     private DownloadedUpdate? pendingUpdate;
     private bool installingUpdate, checkingUpdates, announceUpdate;
     private Preferences settings = new();
@@ -74,6 +75,8 @@ internal sealed class TinyHandApp : ApplicationContext
         }
         style = settings.Catalog().FirstOrDefault(candidate => candidate.Id == settings.Style) ?? Styles.BuiltIn[0];
         RegisterShortcuts(settings, warn: true);
+        if (IsLocalBuild)
+            tray.SetUpdateStatus(UpdateStatus.LocalBuild, null);
         UpdateMenu();
         RefreshToolbar();
         SyncState();
@@ -150,7 +153,7 @@ internal sealed class TinyHandApp : ApplicationContext
 
     internal async Task CheckForUpdatesAsync(bool manual = false)
     {
-        if (exiting || checkingUpdates || installingUpdate)
+        if (IsLocalBuild || exiting || checkingUpdates || installingUpdate)
             return;
         checkingUpdates = true;
         tray.SetUpdateStatus(UpdateStatus.Checking, pendingUpdate?.Release.Version);

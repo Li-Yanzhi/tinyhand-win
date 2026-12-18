@@ -8,11 +8,31 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Determine installer version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $created = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" --jq .created_at
+          $date = [DateTimeOffset]::Parse($created, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+          $number = [int]$env:GITHUB_RUN_NUMBER
+          if ($number -lt 1 -or $number -gt 65534) {
+            throw 'The run number is outside the Windows assembly version range.'
+          }
+          $version = '{0}.{1}.{2}' -f $date.Year, ($date.Month * 100 + $date.Day), $number
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Install pinned Inno Setup compiler
         shell: pwsh
         run: |
@@ -28,7 +48,9 @@ jobs:
           "INNO_COMPILER=$(Join-Path $target 'ISCC.exe')" >> $env:GITHUB_ENV
       - name: Build and verify slim installer
         shell: pwsh
-        run: .\installer\Build-Installer.ps1 -Compiler $env:INNO_COMPILER
+        env:
+          INSTALLER_VERSION: ${{ steps.version.outputs.version }}
+        run: .\installer\Build-Installer.ps1 -Compiler $env:INNO_COMPILER -Version $env:INSTALLER_VERSION
       - name: Smoke-test English and Simplified Chinese setup and uninstall
         shell: pwsh
         run: |
@@ -69,3 +91,82 @@ jobs:
           name: TinyHand.Win-Setup-x64
           path: artifacts/installer/TinyHand.Win-Setup-x64.exe
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: publish-windows-release
+      queue: max
+    steps:
+      - name: Publish the tested installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INSTALLER_VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${INSTALLER_VERSION:?missing installer version}"
+          installer="$RUNNER_TEMP/package/TinyHand.Win-Setup-x64.exe"
+
+          get_optional() {
+            local body
+            if body=$(gh api "$1" 2>"$RUNNER_TEMP/tinyhand-api-error"); then
+              printf '%s\n' "$body"
+            elif jq -e '(.status | tostring) == "404"' <<<"$body" >/dev/null; then
+              printf 'null\n'
+            else
+              cat "$RUNNER_TEMP/tinyhand-api-error" >&2
+              return 1
+            fi
+          }
+
+          ref=$(get_optional "repos/{owner}/{repo}/git/ref/tags/$tag")
+          if ! jq -e --arg sha "$GITHUB_SHA" \
+              '. == null or (.object.type == "commit" and .object.sha == $sha)' <<<"$ref" >/dev/null; then
+            echo "$tag already points to another commit." >&2
+            exit 1
+          fi
+
+          # Unlike the REST lookup by tag, the CLI also finds a draft left by an interrupted upload.
+          if release=$(gh release view "$tag" --json targetCommitish,isDraft,isPrerelease,assets 2>&1); then
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha and .isPrerelease == false' <<<"$release" >/dev/null
+            if [[ "$(jq -r '.isDraft' <<<"$release")" == false ]]; then
+              jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' <<<"$ref" >/dev/null
+              jq -e 'any(.assets[]; .name == "TinyHand.Win-Setup-x64.exe" and .state == "uploaded"
+                and (.digest // "" | test("^sha256:[0-9a-f]{64}$")))' <<<"$release" >/dev/null
+              echo "$tag was already published with a checksummed installer."
+              exit 0
+            fi
+          elif [[ "$release" == "release not found" ]]; then
+            release=null
+          else
+            printf '%s\n' "$release" >&2
+            exit 1
+          fi
+
+          latest=$(get_optional "repos/{owner}/{repo}/releases/latest" | jq -r '.tag_name // ""')
+          make_latest=true
+          if [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
+                "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -n 1)" != "$tag" ]]; then
+            make_latest=false
+          fi
+
+          gh run download "$GITHUB_RUN_ID" --name TinyHand.Win-Setup-x64 --dir "$(dirname "$installer")"
+          if [[ "$release" == null ]]; then
+            gh release create "$tag" "$installer" --target "$GITHUB_SHA" \
+              --title "TinyHand for Windows $tag" --generate-notes --latest="$make_latest"
+          else
+            gh release upload "$tag" "$installer" --clobber
+            gh release edit "$tag" --draft=false --latest="$make_latest"
+          fi
+
+          digest="sha256:$(sha256sum "$installer" | cut -d ' ' -f 1)"
+          gh api "repos/{owner}/{repo}/releases/tags/$tag" |
+            jq -e --arg digest "$digest" --arg sha "$GITHUB_SHA" '.target_commitish == $sha and .draft == false and .prerelease == false
+              and any(.assets[]; .name == "TinyHand.Win-Setup-x64.exe" and .state == "uploaded" and .digest == $digest)' >/dev/null

@@ -52,6 +52,7 @@ internal static class UiText
         ["TinyHand is up to date."] = "TinyHand 已是最新版本。",
         ["Update check failed. Try again."] = "更新检查失败，可重试。",
         ["Not checked yet."] = "尚未检查更新。",
+        ["Updates are disabled for local builds."] = "本地构建不检查更新。",
         ["Check for updates"] = "检查更新",
         ["TinyHand {0} has been downloaded. Click to restart and update, or use Updates in the tray menu."] =
             "TinyHand {0} 已下载完成。点击通知重启更新，或稍后打开托盘菜单中的「更新」。",

@@ -29,7 +29,7 @@ Each launch checks this repository's latest stable GitHub release. Newer version
 
 Open **Updates** from the tray menu for the installed version, download status, or **Check for updates** to retry. Once a download is ready, TinyHand waits until the pointer is off before notifying you. Click the notification or choose **Updates → Restart to update...** and confirm. Verified downloads are reused on the next launch. Setup waits for the old process to exit, updates the current application directory, and starts TinyHand again. Preferences and custom hands are preserved. Automatic network failures appear in the Updates menu without interrupting a presentation.
 
-For releases, keep the `VERSION` file and GitHub tag (`v<major>.<minor>.<patch>`) consistent and attach the installer under the exact name above. Normal builds read `VERSION`; the installer build passes the same version explicitly. GitHub must provide the asset's `sha256:` digest.
+Each push to `main` builds and tests the installer before publishing a stable GitHub Release for that commit. The installer and the tag share a numeric version from the workflow run's UTC creation date and run number: for example, run 42 on December 18, 2026 produces `v2026.1218.42`. A rerun keeps the same version; a delayed older run doesn't replace the latest release. Pull requests and other branches only produce test artifacts. Local builds default to `0.0.0`, which disables update checks.
 
 ## Automation
 

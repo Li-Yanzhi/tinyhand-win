@@ -6,6 +6,7 @@
 AppId={{BC72A6B8-5026-43C5-AF36-E70077D18409}
 AppName=TinyHand for Windows
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher=TinyHand for Windows contributors
 AppPublisherURL=https://github.com/Li-Yanzhi/tinyhand-win
 DefaultDirName={localappdata}\Programs\TinyHand.Win
